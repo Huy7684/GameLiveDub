@@ -1,46 +1,64 @@
 # GameLiveDub — Dịch & Lồng tiếng Game Trực tiếp cho Windows
 
-**GameLiveDub** là ứng dụng Windows mã nguồn mở (MIT) viết bằng **Rust + Tauri v2 (Edge WebView2)** siêu nhẹ (~6 MB `.exe`), hỗ trợ **dịch phụ đề màn hình (Windows Native OCR / Vision)** và **nghe & lồng tiếng trực tiếp giọng nói trong game (WASAPI Loopback + TTS)**.
+**GameLiveDub** là ứng dụng Windows mã nguồn mở (MIT) viết bằng **Rust + Tauri v2 (Edge WebView2)**, hỗ trợ **dịch phụ đề trực tiếp trên màn hình (PP-OCRv5 AI offline / Windows OCR / Vision)** và **nghe & lồng tiếng giọng nói trong game (WASAPI Loopback + TTS)**.
 
 ---
 
 ## Tính năng chính
 
-- **Windows Native OCR trực tiếp trong bộ nhớ (WinRT `Windows.Media.Ocr`):** Miễn phí, chạy offline cực nhanh, tự động phát hiện thay đổi khung hình phụ đề.
-- **Dịch & Lồng tiếng miễn phí 100% cho Screen OCR:** Dùng **Google Translate** + **Google TTS** qua `rodio`, không cần API key.
-- **Audio Loopback (`cpal` WASAPI):** Bắt thẳng âm thanh game, ngắt câu thông minh (VAD), chống vọng lặp (**Echo Gate**), hỗ trợ Groq Whisper / OpenAI Whisper / Gemini Audio.
-- **Overlay nổi xuyên chuột:** Tích hợp `contentProtected` (ẩn khỏi OCR chụp màn hình để không tự đọc lại phụ đề dịch).
+- **PP-OCRv5 AI nhúng sẵn offline (mặc định):** Nhận chữ trực tiếp trong bộ nhớ với mô hình ONNX thuần Rust (`pure-onnx-ocr`), hỗ trợ Tiếng Anh, Tiếng Nhật, Tiếng Trung, Tiếng Hàn và Latin; có thêm tùy chọn **Windows OCR** (`Windows.Media.Ocr`), **Gemini Vision**, **OpenAI Vision**.
+- **Tự nhận diện & khóa vùng phụ đề theo từng game:** Tự học vùng phụ đề sau 5 câu cùng vị trí (chịu được 1 dòng lạ xen kẽ), tự lọc HUD/logo/biển số góc màn hình, giữ khóa vùng riêng theo từng cửa sổ game khi Alt+Tab, kèm nút **Dò lại Sub** / **Reset mặc định**.
+- **Chụp màn hình GDI cắt vùng trực tiếp & tối ưu tốc độ:** Chụp đúng vùng cần quét, biên dịch tối ưu tốc độ (`opt-level = 3`), giãn nhịp thông minh khi màn hình trống để giảm tải CPU.
+- **Dịch & Lồng tiếng miễn phí 100% (`Google Translate` + `Google TTS` qua `rodio`):**
+  - Tốc độ mặc định **`1.50x`** (thanh kéo `0.80x` – `2.00x`).
+  - Xử lý giọng **WSOLA** giúp đọc nhanh mà không bị thé/cao giọng, hạ nhẹ cao độ (`0.96x`) + lọc dải gắt cho chất giọng ấm dễ nghe, cắt khoảng lặng đầu/cuối và giới hạn hàng đợi tránh trễ nhịp game.
+  - Hỗ trợ thêm **Gemini / OpenAI / Groq / Ollama** và ngữ cảnh/từ điển riêng (`Glossary`).
+- **Audio Loopback (`cpal` WASAPI):** Bắt thẳng âm thanh game, ngắt câu thông minh (VAD), chống vọng lặp (**Echo Gate**), hỗ trợ Groq Whisper / OpenAI Whisper / Gemini Audio / Google Speech.
+- **Overlay nổi xuyên chuột & quay màn hình được:** Cho phép OBS / quay màn hình ghi lại phụ đề overlay (`contentProtected: false`), đồng thời OCR tự động che vùng cửa sổ app & overlay để không tự đọc lại chính mình.
+- **Chế độ không lưu dữ liệu (Ephemeral):** Mỗi lần mở lên luôn là cài đặt mặc định sạch sẽ; khi thoát app tự xóa toàn bộ dữ liệu tạm (`%APPDATA%\GameLiveDub`).
 - **Phím tắt toàn cục:** `F8` Bật/Tắt • `F9` Tắt tiếng lồng tiếng • `F10` Khoanh vùng Sub OCR • `F11` Khóa/Mở khóa Overlay.
 
 ---
 
-## Cách bấm Build ra `.exe` trên GitHub Actions
+## Cách tải / Build `.exe` trên GitHub Actions
 
-1. Vào tab **Actions** -> **Build Windows EXE (Rust + Tauri v2)**: https://github.com/Huy7684/GameLiveDub/actions
-2. Bấm **Run workflow** (chọn `patch` / `minor` / `major`, workflow tự động cộng phiên bản từ Release mới nhất).
-3. Vào mục **Releases** để tải trực tiếp file **`GameLiveDub-vX.Y.Z.exe`**.
-
----
-
-## Cấu hình Ký số Tự động (SignPath Foundation — Miễn phí cho Open Source)
-
-Workflow [build-windows.yml](.github/workflows/build-windows.yml) đã tích hợp sẵn bước tự ký số cho Windows `.exe` để không bị Smart App Control chặn:
-
-1. Đăng ký chương trình Open Source miễn phí tại: https://about.signpath.io/product/open-source (liên kết repo `Huy7684/GameLiveDub`).
-2. Trong SignPath, lấy **API Token**, **Organization ID**, **Project Slug** (mặc định `gamelivedub`), **Signing Policy Slug** (mặc định `release-signing`).
-3. Vào GitHub Repo -> **Settings -> Secrets and variables -> Actions**:
-   - **Secrets:** thêm `SIGNPATH_API_TOKEN` (và `SIGNPATH_ORG_ID` nếu muốn để ở Secrets).
-   - **Variables (tùy chọn):** `SIGNPATH_ORG_ID`, `SIGNPATH_PROJECT_SLUG`, `SIGNPATH_POLICY_SLUG`.
-   *(Hoặc nếu dùng chứng chỉ `.pfx` riêng, chỉ cần thêm 2 Secrets: `WINDOWS_SIGN_PFX_BASE64` và `WINDOWS_SIGN_PFX_PASSWORD`).*
-4. Từ lần bấm **Run workflow** tiếp theo, file `GameLiveDub-vX.Y.Z.exe` xuất ra trong **Releases** sẽ tự động có chữ ký số hợp lệ.
+1. Vào mục **Releases** của repo để tải bản mới nhất, hoặc tự build:
+2. Vào tab **Actions** -> **Build Windows EXE (Rust + Tauri v2)**: https://github.com/Huy7684/GameLiveDub/actions
+3. Bấm **Run workflow** (chọn `patch` / `minor` / `major`, workflow tự động cộng phiên bản từ Release mới nhất).
+4. Sau khi chạy xong, vào mục **Releases** để tải file **`GameLiveDub-vX.Y.Z.exe`** (file `.exe` portable chạy thẳng không cần cài đặt).
 
 ---
 
-## Code Signing Policy
+## Khắc phục lỗi không mở được app (Smart App Control / SmartScreen)
 
-Free code signing provided by [SignPath.io](https://signpath.io), certificate by [SignPath Foundation](https://signpath.org).
-All release binaries are built exclusively on GitHub Actions from the `main` branch of `Huy7684/GameLiveDub` and submitted to SignPath for signing without manual local modification.
+Do bản `.exe` được build trực tiếp trên GitHub Actions và **không dùng chữ ký số (unsigned)**, Windows 11/10 có thể chặn khi mở lần đầu.
+
+### 1. Tắt Smart App Control trên Windows 11 (khi bị báo chặn không cho chạy)
+Nếu Windows hiện thông báo *"Smart App Control blocked an app that may be unsafe"* và không có nút chạy tiếp:
+1. Nhấn phím `Windows`, gõ **Windows Security** (*Bảo mật Windows*) và mở lên.
+2. Chọn **App & browser control** (*Kiểm soát ứng dụng và trình duyệt*).
+3. Bấm **Smart App Control settings** (*Cài đặt Kiểm soát ứng dụng thông minh*).
+4. Chọn **Off** (*Tắt*).
+
+> **Lưu ý của Windows 11:** Khi đã chuyển Smart App Control sang **Off**, Windows không cho bật lại trừ khi Reset hoặc cài lại Windows. Bạn hãy cân nhắc trước khi tắt.
+
+### 2. Bỏ qua cảnh báo Windows Defender SmartScreen (*"Windows protected your PC"*)
+1. Ở màn hình xanh *"Windows protected your PC"*, bấm chữ **More info** (*Thông tin thêm*).
+2. Bấm nút **Run anyway** (*Vẫn chạy*).
+
+### 3. Bỏ chặn file tải từ Internet (*Unblock*)
+1. Chuột phải vào file `GameLiveDub-vX.Y.Z.exe` → chọn **Properties**.
+2. Ở dưới cùng tab **General**, tích vào ô **Unblock** (nếu có) → bấm **Apply** → **OK**.
+
+---
+
+## Lưu ý khi dùng với game (GTA 5, game 3D Fullscreen)
+
+- **Nếu Overlay không hiện đè lên game:** Vào phần cài đặt đồ họa (*Graphics / Display*) trong game, chuyển **Screen Type** từ *Fullscreen* sang **Windowed Borderless** (*Không viền*). Ở chế độ *Exclusive Fullscreen*, Windows không thể vẽ cửa sổ overlay đè lên trên game.
+- **Nếu nhận chữ nặng trên CPU yếu:** Trong app có thể đổi mục **Công nghệ OCR** từ `PP-OCRv5 AI` sang `Windows OCR`, hoặc dùng `F10` để khoanh cố định vùng phụ đề hẹp ở cạnh dưới màn hình.
+
+---
 
 ## Privacy Policy
 
-GameLiveDub does not collect, store, or transmit telemetry or personal user data to the developer. Screen OCR runs locally via Windows Native OCR (`Windows.Media.Ocr`) by default; text or audio is only sent to external translation/TTS/AI services configured by the user (such as Google Translate/TTS or user-supplied API keys). All settings are stored locally on the user's device.
+GameLiveDub does not collect, store, or transmit telemetry or personal user data to the developer. Screen OCR runs locally on your device (`PP-OCRv5` ONNX / `Windows.Media.Ocr`) unless you explicitly select a cloud Vision engine; text or audio is only sent to external translation/TTS/AI services configured by you (such as Google Translate/TTS or user-supplied API keys). No settings or dialogue logs are persisted to disk after the app exits.
