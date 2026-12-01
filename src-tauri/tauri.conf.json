@@ -16,15 +16,11 @@
         "height": 605,
         "minWidth": 780,
         "minHeight": 530,
-        "transparent": true,
+        "transparent": false,
+        "backgroundColor": "#18191e",
         "decorations": false,
         "resizable": true,
-        "center": true,
-        "windowEffects": {
-          "effects": ["acrylic"],
-          "color": [26, 26, 30, 168],
-          "radius": 20
-        }
+        "center": true
       },
       {
         "label": "overlay",

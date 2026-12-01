@@ -584,13 +584,12 @@ pub fn run() {
             }
             if window.label() == "main" {
                 if let tauri::WindowEvent::CloseRequested { api, .. } = event {
+                    api.prevent_close();
+                    let app_handle = window.app_handle().clone();
                     let state = window.state::<AppState>();
-                    if state.pipeline.is_running() {
-                        api.prevent_close();
-                        let _ = window.hide();
-                    } else {
-                        wipe_persisted_data();
-                    }
+                    state.pipeline.stop(&app_handle);
+                    wipe_persisted_data();
+                    app_handle.exit(0);
                 }
             }
         })
