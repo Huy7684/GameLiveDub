@@ -489,7 +489,7 @@ impl TranslatorEngine {
             return Err(format!("Thiếu API Key cho {}", cfg.translator_engine));
         }
         let (default_url, default_model) = if cfg.translator_engine == "groq" {
-            ("https://api.groq.com/openai/v1", "llama-3.3-70b-versatile")
+            ("https://api.groq.com/openai/v1", "openai/gpt-oss-20b")
         } else {
             ("https://api.openai.com/v1", "gpt-4o-mini")
         };
@@ -505,7 +505,7 @@ impl TranslatorEngine {
         };
 
         let (sys, user) = self.build_llm_prompt(text, cfg);
-        let payload = json!({
+        let mut payload = json!({
             "model": model,
             "temperature": 0.2,
             "max_tokens": 256,
@@ -514,6 +514,9 @@ impl TranslatorEngine {
                 { "role": "user", "content": user }
             ]
         });
+        if model.contains("gpt-oss") {
+            payload["reasoning_effort"] = json!("low");
+        }
         let resp = client
             .post(format!("{base_url}/chat/completions"))
             .bearer_auth(key)
