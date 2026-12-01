@@ -1,0 +1,9 @@
+target/
+src-tauri/target/
+src-tauri/gen/
+.venv/
+*.log
+*.mp3
+*.wav
+.env
+config.local.json

@@ -1,0 +1,74 @@
+{
+  "$schema": "https://schema.tauri.app/config/2",
+  "productName": "GameLiveDub",
+  "version": "2.0.0",
+  "identifier": "com.huy7684.gamelivedub",
+  "build": {
+    "frontendDist": "../ui"
+  },
+  "app": {
+    "withGlobalTauri": true,
+    "windows": [
+      {
+        "label": "main",
+        "title": "GameLiveDub — Live Game Translator & Dubbing",
+        "width": 1000,
+        "height": 690,
+        "minWidth": 840,
+        "minHeight": 580,
+        "transparent": true,
+        "decorations": false,
+        "resizable": true,
+        "center": true,
+        "windowEffects": {
+          "effects": ["acrylic"]
+        }
+      },
+      {
+        "label": "overlay",
+        "title": "GameLiveDub Overlay",
+        "url": "overlay.html",
+        "width": 860,
+        "height": 140,
+        "x": 260,
+        "y": 760,
+        "transparent": true,
+        "decorations": false,
+        "alwaysOnTop": true,
+        "focusable": false,
+        "skipTaskbar": true,
+        "resizable": false,
+        "visible": false,
+        "shadow": false,
+        "contentProtected": true
+      },
+      {
+        "label": "selector",
+        "title": "GameLiveDub Region Selector",
+        "url": "selector.html",
+        "transparent": true,
+        "decorations": false,
+        "alwaysOnTop": true,
+        "skipTaskbar": true,
+        "resizable": false,
+        "visible": false,
+        "shadow": false,
+        "fullscreen": true
+      }
+    ],
+    "security": {
+      "csp": null
+    }
+  },
+  "bundle": {
+    "active": true,
+    "targets": "all",
+    "icon": [
+      "icons/32x32.png",
+      "icons/128x128.png",
+      "icons/128x128@2x.png",
+      "icons/icon.ico",
+      "icons/icon.png"
+    ]
+  }
+}

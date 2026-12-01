@@ -1,0 +1,147 @@
+name: Build Windows EXE (Rust + Tauri v2)
+
+on:
+  workflow_dispatch:
+    inputs:
+      bump:
+        description: "Auto-increment version from latest Release"
+        type: choice
+        default: "patch"
+        options:
+          - patch
+          - minor
+          - major
+      release_tag:
+        description: "Custom tag override (optional, leave empty for auto)"
+        required: false
+        default: ""
+
+permissions:
+  contents: write
+
+jobs:
+  build-windows:
+    name: Build GameLiveDub.exe (Rust / Windows x64)
+    runs-on: windows-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Auto-detect next version from existing Releases/tags
+        id: meta
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          $inputTag = "${{ github.event.inputs.release_tag }}".Trim()
+          if ($inputTag -ne "") {
+            $tag = if ($inputTag.StartsWith("v")) { $inputTag } else { "v$inputTag" }
+          } else {
+            git fetch --tags --force 2>$null
+            $allTags = @()
+            $allTags += (git tag -l)
+
+            try {
+              $headers = @{
+                Authorization = "Bearer $env:GH_TOKEN"
+                "User-Agent"  = "GameLiveDub-Actions"
+                Accept        = "application/vnd.github+json"
+              }
+              $releases = Invoke-RestMethod -Uri "https://api.github.com/repos/${{ github.repository }}/releases?per_page=30" -Headers $headers
+              foreach ($r in $releases) {
+                if ($r.tag_name) { $allTags += $r.tag_name }
+              }
+            } catch {
+              Write-Host "GitHub Releases API fallback to git tags: $_"
+            }
+
+            $best = $null
+            foreach ($t in ($allTags | Select-Object -Unique)) {
+              if ($t -match '^v?(\d+)\.(\d+)\.(\d+)$') {
+                $maj = [int]$Matches[1]
+                $min = [int]$Matches[2]
+                $pat = [int]$Matches[3]
+                $score = ($maj * 1000000) + ($min * 1000) + $pat
+                if ($null -eq $best -or $score -gt $best.Score) {
+                  $best = [PSCustomObject]@{ Major = $maj; Minor = $min; Patch = $pat; Score = $score }
+                }
+              }
+            }
+
+            if ($null -eq $best) {
+              $best = [PSCustomObject]@{ Major = 2; Minor = 0; Patch = 0 }
+            }
+
+            $bump = "${{ github.event.inputs.bump }}"
+            switch ($bump) {
+              "major" { $maj = $best.Major + 1; $min = 0; $pat = 0 }
+              "minor" { $maj = $best.Major; $min = $best.Minor + 1; $pat = 0 }
+              default { $maj = $best.Major; $min = $best.Minor; $pat = $best.Patch + 1 }
+            }
+            $tag = "v$maj.$min.$pat"
+          }
+
+          $ver = $tag.TrimStart("v")
+          Write-Output "tag=$tag" | Out-File -FilePath $env:GITHUB_OUTPUT -Append -Encoding utf8
+          Write-Output "version=$ver" | Out-File -FilePath $env:GITHUB_OUTPUT -Append -Encoding utf8
+          Write-Host "Auto-selected next version: $tag ($ver)"
+
+      - name: Setup Rust stable toolchain
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Cache Cargo dependencies
+        uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: src-tauri
+
+      - name: Stamp version into Cargo.toml and tauri.conf.json
+        shell: pwsh
+        run: |
+          $ver = "${{ steps.meta.outputs.version }}"
+          $cargoPath = "src-tauri/Cargo.toml"
+          $cargo = Get-Content $cargoPath -Raw -Encoding utf8
+          $cargo = $cargo -replace '(?m)^version = "[^"]+"', "version = `"$ver`""
+          Set-Content -Path $cargoPath -Value $cargo -Encoding utf8 -NoNewline
+
+          $confPath = "src-tauri/tauri.conf.json"
+          $conf = Get-Content $confPath -Raw -Encoding utf8
+          $conf = $conf -replace '"version":\s*"[^"]+"', "`"version`": `"$ver`""
+          Set-Content -Path $confPath -Value $conf -Encoding utf8 -NoNewline
+
+      - name: Run Rust unit tests
+        shell: pwsh
+        run: |
+          cargo test --manifest-path src-tauri/Cargo.toml --verbose
+
+      - name: Build portable Windows EXE (cargo build --release)
+        shell: pwsh
+        run: |
+          cargo build --release --manifest-path src-tauri/Cargo.toml
+          $built = "src-tauri/target/release/GameLiveDub.exe"
+          if (-not (Test-Path $built)) {
+            throw "Build failed: $built was not generated."
+          }
+          New-Item -ItemType Directory -Force dist | Out-Null
+          $outExe = "dist/GameLiveDub-${{ steps.meta.outputs.tag }}.exe"
+          Copy-Item $built $outExe -Force
+          $file = Get-Item $outExe
+          Write-Host ("Built {0} ({1:N2} MB)" -f $file.Name, ($file.Length / 1MB))
+
+      - name: Upload Windows EXE artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: GameLiveDub-${{ steps.meta.outputs.tag }}-Windows-EXE
+          path: dist/GameLiveDub-${{ steps.meta.outputs.tag }}.exe
+          if-no-files-found: error
+
+      - name: Publish versioned GitHub Release
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: ${{ steps.meta.outputs.tag }}
+          name: GameLiveDub ${{ steps.meta.outputs.tag }}
+          files: dist/GameLiveDub-${{ steps.meta.outputs.tag }}.exe
+          prerelease: false
+          generate_release_notes: true

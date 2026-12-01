@@ -1,0 +1,140 @@
+<!DOCTYPE html>
+<html lang="vi">
+<head>
+  <meta charset="UTF-8" />
+  <title>GameLiveDub Region Selector</title>
+  <style>
+    * { box-sizing: border-box; margin: 0; padding: 0; }
+    html, body {
+      width: 100%;
+      height: 100%;
+      background: transparent;
+      cursor: crosshair;
+      overflow: hidden;
+      font-family: "Segoe UI Variable Text", "Segoe UI", sans-serif;
+      user-select: none;
+    }
+    .backdrop-idle {
+      position: fixed;
+      inset: 0;
+      background: rgba(0, 0, 0, 0.28);
+      pointer-events: none;
+    }
+    .hint {
+      position: fixed;
+      top: 20px;
+      left: 50%;
+      transform: translateX(-50%);
+      padding: 9px 18px;
+      border-radius: 999px;
+      background: rgba(20, 18, 30, 0.85);
+      backdrop-filter: blur(18px);
+      border: 1px solid rgba(255, 255, 255, 0.22);
+      color: #ffffff;
+      font-size: 12.5px;
+      font-weight: 500;
+      box-shadow: 0 8px 24px rgba(0, 0, 0, 0.4);
+      pointer-events: none;
+    }
+    #box {
+      position: fixed;
+      display: none;
+      border: 1.5px solid #f472b6;
+      background: transparent;
+      border-radius: 6px;
+      box-shadow: 0 0 0 9999px rgba(0, 0, 0, 0.48), inset 0 0 0 1px rgba(255, 255, 255, 0.45);
+      pointer-events: none;
+    }
+    #dim {
+      position: fixed;
+      display: none;
+      padding: 4px 10px;
+      border-radius: 8px;
+      background: rgba(18, 16, 26, 0.88);
+      border: 1px solid rgba(255, 255, 255, 0.22);
+      color: #ffffff;
+      font-size: 11.5px;
+      font-weight: 600;
+      pointer-events: none;
+    }
+  </style>
+</head>
+<body>
+  <div class="backdrop-idle" id="idle-bg"></div>
+  <div class="hint">Kéo chuột khoanh vùng phụ đề game • Nhả chuột để lưu &amp; tự chạy • ESC / Chuột phải để hủy</div>
+  <div id="box"></div>
+  <div id="dim"></div>
+
+  <script>
+    const { invoke } = window.__TAURI__.core;
+    const idleBg = document.getElementById("idle-bg");
+    const box = document.getElementById("box");
+    const dim = document.getElementById("dim");
+    let sx = 0, sy = 0, drawing = false;
+
+    window.addEventListener("mousedown", (e) => {
+      if (e.button === 2) {
+        invoke("cancel_region_selector");
+        return;
+      }
+      if (e.button !== 0) return;
+      drawing = true;
+      sx = e.clientX;
+      sy = e.clientY;
+      idleBg.style.display = "none";
+      box.style.display = "block";
+      dim.style.display = "block";
+      box.style.left = `${sx}px`;
+      box.style.top = `${sy}px`;
+      box.style.width = "0px";
+      box.style.height = "0px";
+    });
+
+    window.addEventListener("mousemove", (e) => {
+      if (!drawing) return;
+      const x = Math.min(sx, e.clientX);
+      const y = Math.min(sy, e.clientY);
+      const w = Math.abs(e.clientX - sx);
+      const h = Math.abs(e.clientY - sy);
+      const scale = window.devicePixelRatio || 1;
+      box.style.left = `${x}px`;
+      box.style.top = `${y}px`;
+      box.style.width = `${w}px`;
+      box.style.height = `${h}px`;
+      dim.style.left = `${x}px`;
+      dim.style.top = `${Math.max(8, y - 30)}px`;
+      dim.textContent = `${Math.round(w * scale)} × ${Math.round(h * scale)} px`;
+    });
+
+    window.addEventListener("mouseup", async (e) => {
+      if (!drawing) return;
+      drawing = false;
+      box.style.display = "none";
+      dim.style.display = "none";
+      idleBg.style.display = "block";
+
+      const x = Math.min(sx, e.clientX);
+      const y = Math.min(sy, e.clientY);
+      const w = Math.abs(e.clientX - sx);
+      const h = Math.abs(e.clientY - sy);
+      if (w < 15 || h < 15) {
+        await invoke("cancel_region_selector");
+        return;
+      }
+      const scale = window.devicePixelRatio || 1;
+      const region = {
+        left: Math.round((window.screenX + x) * scale),
+        top: Math.round((window.screenY + y) * scale),
+        width: Math.round(w * scale),
+        height: Math.round(h * scale),
+      };
+      await invoke("set_ocr_region", { region });
+    });
+
+    window.addEventListener("contextmenu", (e) => e.preventDefault());
+    window.addEventListener("keydown", (e) => {
+      if (e.key === "Escape") invoke("cancel_region_selector");
+    });
+  </script>
+</body>
+</html>

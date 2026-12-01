@@ -1,0 +1,130 @@
+<!DOCTYPE html>
+<html lang="vi">
+<head>
+  <meta charset="UTF-8" />
+  <title>GameLiveDub Overlay</title>
+  <style>
+    * { box-sizing: border-box; margin: 0; padding: 0; }
+    html, body {
+      width: 100%;
+      height: 100%;
+      background: transparent;
+      overflow: hidden;
+      font-family: "Segoe UI Variable Text", "Segoe UI", -apple-system, sans-serif;
+      user-select: none;
+    }
+    .wrap {
+      width: 100%;
+      height: 100%;
+      padding: 8px;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+    }
+    .capsule {
+      width: 100%;
+      padding: 13px 22px;
+      border-radius: 16px;
+      background: rgba(16, 15, 24, 0.72);
+      border: 1px solid rgba(255, 255, 255, 0.16);
+      box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.24), 0 10px 26px rgba(0, 0, 0, 0.42);
+      text-align: center;
+      transition: transform 0.34s cubic-bezier(0.32, 1.35, 0.58, 1), opacity 0.24s ease, border-color 0.24s ease;
+    }
+    .capsule.unlocked {
+      border-color: rgba(244, 114, 182, 0.55);
+      cursor: grab;
+    }
+    .capsule.pop {
+      animation: pop-in 0.3s cubic-bezier(0.32, 1.35, 0.58, 1);
+    }
+    @keyframes pop-in {
+      from { opacity: 0.25; transform: scale(0.95) translateY(5px); }
+      to { opacity: 1; transform: scale(1) translateY(0); }
+    }
+    .orig {
+      color: #fbcfe8;
+      font-size: 13px;
+      margin-bottom: 4px;
+      text-shadow: 0 1px 4px rgba(0, 0, 0, 0.7);
+    }
+    .trans {
+      color: #ffffff;
+      font-size: 18px;
+      font-weight: 600;
+      line-height: 1.38;
+      text-shadow: 0 1px 6px rgba(0, 0, 0, 0.85);
+    }
+  </style>
+</head>
+<body>
+  <div class="wrap">
+    <div class="capsule unlocked" id="capsule" data-tauri-drag-region>
+      <div class="orig" id="orig" data-tauri-drag-region></div>
+      <div class="trans" id="trans" data-tauri-drag-region>GameLiveDub Overlay — Kéo để đặt vị trí (F11 để khóa)</div>
+    </div>
+  </div>
+  <script>
+    const { listen } = window.__TAURI__.event;
+    const { invoke } = window.__TAURI__.core;
+    const { getCurrentWindow } = window.__TAURI__.window;
+
+    const capsule = document.getElementById("capsule");
+    const origEl = document.getElementById("orig");
+    const transEl = document.getElementById("trans");
+    const win = getCurrentWindow();
+    let hideTimer = null;
+    let locked = false;
+    let showOrig = true;
+
+    function applyCfg(cfg) {
+      if (!cfg) return;
+      locked = Boolean(cfg.locked);
+      showOrig = Boolean(cfg.show_original);
+      capsule.classList.toggle("unlocked", !locked);
+      transEl.style.fontSize = `${cfg.font_size || 18}px`;
+      origEl.style.fontSize = `${Math.max(11, (cfg.font_size || 18) - 4)}px`;
+      const alpha = Math.max(0.28, Math.min(0.94, (cfg.bg_opacity || 175) / 255));
+      capsule.style.background = `rgba(16, 15, 24, ${alpha})`;
+    }
+
+    listen("overlay-config", (ev) => applyCfg(ev.payload));
+    listen("overlay-lock-status", (ev) => {
+      locked = Boolean(ev.payload);
+      capsule.classList.toggle("unlocked", !locked);
+    });
+
+    listen("subtitle", (ev) => {
+      const s = ev.payload;
+      origEl.textContent = showOrig ? (s.original_text || "") : "";
+      origEl.style.display = origEl.textContent ? "block" : "none";
+      transEl.textContent = s.translated_text || "";
+      capsule.style.opacity = "1";
+      capsule.classList.remove("pop");
+      void capsule.offsetWidth;
+      capsule.classList.add("pop");
+
+      clearTimeout(hideTimer);
+      hideTimer = setTimeout(() => {
+        if (locked) {
+          capsule.style.opacity = "0";
+        } else {
+          origEl.style.display = "none";
+          transEl.textContent = "GameLiveDub Overlay — Kéo để đặt vị trí (F11 để khóa)";
+        }
+      }, 9000);
+    });
+
+    window.addEventListener("mouseup", async () => {
+      if (!locked) {
+        try {
+          const pos = await win.outerPosition();
+          await invoke("overlay_moved", { x: pos.x, y: pos.y });
+        } catch {}
+      }
+    });
+
+    invoke("get_config").then((cfg) => applyCfg(cfg.overlay)).catch(() => {});
+  </script>
+</body>
+</html>

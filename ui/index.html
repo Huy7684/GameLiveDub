@@ -1,0 +1,314 @@
+<!DOCTYPE html>
+<html lang="vi">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>GameLiveDub</title>
+  <link rel="stylesheet" href="styles.css" />
+</head>
+<body>
+  <div class="app-shell">
+    <!-- Seamless Apple-style Titlebar -->
+    <header class="titlebar" data-tauri-drag-region>
+      <div class="titlebar-brand" data-tauri-drag-region>
+        <img src="icon.png" class="brand-icon" alt="GameLiveDub" data-tauri-drag-region />
+        <span class="brand-name" data-tauri-drag-region>GameLiveDub</span>
+        <span class="brand-badge" id="status-pill" data-tauri-drag-region>
+          <span class="pulse-dot"></span>
+          <span id="status-text">Sẵn sàng</span>
+        </span>
+        <button id="update-chip" class="update-chip spring-btn" style="display:none;" title="Nhấn để tải phiên bản mới"></button>
+      </div>
+      <div class="titlebar-controls">
+        <button id="btn-min" class="chrome-btn" title="Thu nhỏ" aria-label="Minimize">
+          <svg width="12" height="12" viewBox="0 0 12 12"><path d="M2.5 6h7" stroke="currentColor" stroke-width="1.4" stroke-linecap="round"/></svg>
+        </button>
+        <button id="btn-close" class="chrome-btn chrome-close" title="Đóng" aria-label="Close">
+          <svg width="12" height="12" viewBox="0 0 12 12"><path d="M3 3l6 6M9 3L3 9" stroke="currentColor" stroke-width="1.4" stroke-linecap="round"/></svg>
+        </button>
+      </div>
+    </header>
+
+    <div class="workspace">
+      <!-- Frosted Sidebar -->
+      <aside class="sidebar">
+        <nav class="nav-list" id="nav-list">
+          <div class="nav-indicator" id="nav-indicator"></div>
+          <button class="nav-btn active" data-page="dashboard">
+            <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="3" width="7" height="7" rx="2"/><rect x="14" y="3" width="7" height="7" rx="2"/><rect x="3" y="14" width="7" height="7" rx="2"/><rect x="14" y="14" width="7" height="7" rx="2"/></svg>
+            <span>Trình dịch trực tiếp</span>
+          </button>
+          <button class="nav-btn" data-page="engines">
+            <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M12 2a3 3 0 0 0-3 3v7a3 3 0 0 0 6 0V5a3 3 0 0 0-3-3Z"/><path d="M19 10v2a7 7 0 0 1-14 0v-2"/><line x1="12" y1="19" x2="12" y2="22"/></svg>
+            <span>Nguồn thu &amp; AI</span>
+          </button>
+          <button class="nav-btn" data-page="dubbing">
+            <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><polygon points="11 5 6 9 2 9 2 15 6 15 11 19 11 5"/><path d="M15.54 8.46a5 5 0 0 1 0 7.07"/><path d="M19.07 4.93a10 10 0 0 1 0 14.14"/></svg>
+            <span>Giọng đọc &amp; Overlay</span>
+          </button>
+        </nav>
+
+        <div class="sidebar-spacer"></div>
+
+        <div class="control-stack">
+          <button id="btn-run" class="cta-pill spring-btn">
+            <svg width="15" height="15" viewBox="0 0 24 24" fill="currentColor" id="run-icon"><polygon points="6 4 20 12 6 20 6 4"/></svg>
+            <span id="btn-run-label">Bắt đầu dịch</span>
+            <kbd>F8</kbd>
+          </button>
+
+          <button id="btn-region" class="dock-btn spring-btn">
+            <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round"><path d="M4 8V6a2 2 0 0 1 2-2h2M16 4h2a2 2 0 0 1 2 2v2M20 16v2a2 2 0 0 1-2 2h-2M8 20H6a2 2 0 0 1-2-2v-2"/></svg>
+            <span>Khoanh vùng phụ đề</span>
+            <kbd>F10</kbd>
+          </button>
+
+          <button id="btn-mute" class="dock-btn spring-btn">
+            <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><polygon points="11 5 6 9 2 9 2 15 6 15 11 19 11 5"/><path d="M15.54 8.46a5 5 0 0 1 0 7.07"/></svg>
+            <span id="mute-label">Lồng tiếng: Bật</span>
+            <kbd>F9</kbd>
+          </button>
+
+          <button id="btn-lock" class="dock-btn spring-btn">
+            <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="11" width="18" height="11" rx="2"/><path d="M7 11V7a5 5 0 0 1 9.9-1"/></svg>
+            <span id="lock-label">Overlay: Mở khóa</span>
+            <kbd>F11</kbd>
+          </button>
+
+          <button id="btn-test" class="dock-btn spring-btn">
+            <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M12 18.5a6.5 6.5 0 1 0 0-13 6.5 6.5 0 0 0 0 13Z"/><polygon points="10 9 16 12 10 15 10 9" fill="currentColor" stroke="none"/></svg>
+            <span>Thử giọng &amp; Overlay</span>
+          </button>
+        </div>
+      </aside>
+
+      <!-- Main Workspace -->
+      <main class="content">
+        <!-- Page 1: Dashboard -->
+        <section class="page active" id="page-dashboard">
+          <!-- Mode Segmented Control + Languages -->
+          <div class="glass-card compact-card">
+            <div class="row-between">
+              <div class="segmented" id="mode-segmented">
+                <div class="seg-thumb" id="seg-thumb"></div>
+                <button class="seg-btn active" data-mode="both" type="button">Cả 2</button>
+                <button class="seg-btn" data-mode="screen_ocr" type="button">Phụ đề màn hình</button>
+                <button class="seg-btn" data-mode="audio_loopback" type="button">Giọng nói game</button>
+              </div>
+              <span class="region-chip warn" id="region-badge">Chưa chọn vùng (F10)</span>
+            </div>
+
+            <div class="lang-bar">
+              <div class="lang-item">
+                <span class="field-lbl">Ngôn ngữ game</span>
+                <select id="source_lang">
+                  <option value="en">Tiếng Anh</option>
+                  <option value="ja">Tiếng Nhật</option>
+                  <option value="zh-CN">Tiếng Trung</option>
+                  <option value="ko">Tiếng Hàn</option>
+                  <option value="auto">Tự nhận diện</option>
+                </select>
+              </div>
+              <div class="lang-arrow">→</div>
+              <div class="lang-item">
+                <span class="field-lbl">Dịch &amp; lồng tiếng sang</span>
+                <select id="target_lang">
+                  <option value="vi">Tiếng Việt</option>
+                  <option value="en">Tiếng Anh</option>
+                  <option value="ja">Tiếng Nhật</option>
+                  <option value="zh-CN">Tiếng Trung</option>
+                  <option value="ko">Tiếng Hàn</option>
+                </select>
+              </div>
+              <div class="lang-item audio-mini">
+                <div class="row-between">
+                  <span class="field-lbl">Âm thanh game</span>
+                  <span class="mini-val" id="vad-label">0.015</span>
+                </div>
+                <div class="meter-track"><div class="meter-fill" id="audio-meter"></div></div>
+              </div>
+            </div>
+          </div>
+
+          <!-- Hero Subtitle Card -->
+          <div class="glass-card hero-card">
+            <div class="row-between">
+              <span class="section-sub">Thoại vừa dịch</span>
+              <span class="mini-val" id="hero-meta">Chờ hội thoại</span>
+            </div>
+            <div class="hero-orig" id="hero-orig"></div>
+            <div class="hero-trans" id="hero-trans">
+              Nhấn F10 để khoanh vùng phụ đề game — app sẽ tự chạy ngay sau khi bạn chọn vùng.
+            </div>
+          </div>
+
+          <!-- Transcript Feed -->
+          <div class="glass-card history-card">
+            <div class="row-between">
+              <span class="section-sub">Nhật ký hội thoại</span>
+              <button id="btn-clear-log" class="ghost-pill spring-btn" type="button">Xóa</button>
+            </div>
+            <div class="history-feed" id="history-feed">
+              <div class="history-empty" id="history-empty">Chưa có câu thoại nào được dịch.</div>
+            </div>
+          </div>
+        </section>
+
+        <!-- Page 2: Capture & AI Engines -->
+        <section class="page" id="page-engines">
+          <div class="glass-card">
+            <div class="card-title">Đọc phụ đề màn hình (OCR)</div>
+            <div class="form-grid">
+              <label class="field">
+                <span>Công nghệ OCR</span>
+                <select id="ocr_engine">
+                  <option value="windows_ocr">Windows Native OCR (Nhanh, offline, miễn phí)</option>
+                  <option value="gemini_vision">Gemini Vision (Font game nghệ thuật)</option>
+                  <option value="openai_vision">OpenAI Vision (gpt-4o-mini)</option>
+                </select>
+              </label>
+              <label class="field">
+                <span>Chu kỳ quét (ms)</span>
+                <input type="number" id="ocr_interval_ms" min="150" max="3000" step="50" />
+              </label>
+            </div>
+          </div>
+
+          <div class="glass-card">
+            <div class="card-title">Nghe âm thanh Game &amp; Nhận diện giọng nói</div>
+            <div class="form-grid">
+              <label class="field span-2">
+                <span>Thiết bị âm thanh game (WASAPI Loopback)</span>
+                <div class="inline-row">
+                  <select id="audio_device_name"></select>
+                  <button id="btn-refresh-audio" class="ghost-pill spring-btn" type="button">Làm mới</button>
+                </div>
+              </label>
+              <label class="field">
+                <span>Nhận diện giọng nói (STT)</span>
+                <select id="stt_engine">
+                  <option value="windows_speech">Windows Speech Offline (Miễn phí, không cần key)</option>
+                  <option value="groq_whisper">Groq Whisper v3 Turbo (Siêu nhanh, cần Groq Key)</option>
+                  <option value="openai_whisper">OpenAI Whisper</option>
+                  <option value="gemini_audio">Gemini Audio</option>
+                  <option value="google_speech">Google Speech (Nhập STT API Key)</option>
+                </select>
+              </label>
+              <label class="field">
+                <span>Ngưỡng bắt giọng (VAD)</span>
+                <input type="number" id="vad_energy_threshold" min="0.002" max="0.25" step="0.003" />
+              </label>
+              <label class="field">
+                <span>Ngắt câu im lặng (ms)</span>
+                <input type="number" id="vad_silence_ms" min="250" max="2500" step="50" />
+              </label>
+              <div class="switch-row span-2">
+                <span>Tự ngắt thu game khi đang lồng tiếng (chống vọng lặp)</span>
+                <label class="ios-switch"><input type="checkbox" id="echo_gate_enabled" /><span class="slider"></span></label>
+              </div>
+            </div>
+          </div>
+
+          <div class="glass-card">
+            <div class="card-title">Bộ dịch thuật &amp; Ngữ cảnh Game</div>
+            <div class="form-grid">
+              <label class="field">
+                <span>Engine dịch</span>
+                <select id="translator_engine">
+                  <option value="google_free">Google Translate Free (Miễn phí)</option>
+                  <option value="gemini">Google Gemini</option>
+                  <option value="groq">Groq LLM (Llama 3.3 70B)</option>
+                  <option value="openai">OpenAI / Compatible</option>
+                  <option value="ollama">Ollama Local (Offline)</option>
+                </select>
+              </label>
+              <label class="field">
+                <span>Model (tùy chọn)</span>
+                <input type="text" id="ai_model" placeholder="gemini-2.5-flash / gpt-4o-mini" />
+              </label>
+              <label class="field">
+                <span>AI API Key</span>
+                <input type="password" id="ai_api_key" placeholder="Chỉ cần nếu dùng Gemini / OpenAI / Groq" />
+              </label>
+              <label class="field">
+                <span>STT API Key (tùy chọn)</span>
+                <input type="password" id="stt_api_key" placeholder="Key riêng cho STT nếu cần" />
+              </label>
+              <label class="field span-2">
+                <span>Base URL (Ollama / Proxy)</span>
+                <input type="text" id="ai_base_url" placeholder="http://localhost:11434" />
+              </label>
+              <label class="field span-2">
+                <span>Ngữ cảnh Game</span>
+                <input type="text" id="game_context" placeholder="Ví dụ: Fatal Frame 2, kinh dị Nhật Bản, xưng hô tự nhiên" />
+              </label>
+              <label class="field span-2">
+                <span>Từ điển riêng (mỗi dòng 1 cặp Nguồn=Đích)</span>
+                <textarea id="glossary" rows="2" placeholder="Tarnished=Kẻ Bị Ruồng Bỏ"></textarea>
+              </label>
+            </div>
+          </div>
+        </section>
+
+        <!-- Page 3: Dubbing & Overlay -->
+        <section class="page" id="page-dubbing">
+          <div class="glass-card">
+            <div class="card-title">Giọng đọc Lồng tiếng trực tiếp</div>
+            <div class="form-grid">
+              <div class="switch-row span-2">
+                <span>Bật lồng tiếng trực tiếp</span>
+                <label class="ios-switch"><input type="checkbox" id="dubbing_enabled" /><span class="slider"></span></label>
+              </div>
+              <label class="field">
+                <span>Âm lượng (<span id="vol-val">90</span>%)</span>
+                <input type="range" id="tts_volume" min="0" max="100" />
+              </label>
+              <label class="field">
+                <span>Tốc độ (<span id="speed-val">1.15</span>x)</span>
+                <input type="range" id="tts_speed" min="0.80" max="1.60" step="0.05" />
+              </label>
+              <div class="switch-row span-2">
+                <span>Ngắt câu cũ ngay khi có thoại mới</span>
+                <label class="ios-switch"><input type="checkbox" id="interrupt_previous_tts" /><span class="slider"></span></label>
+              </div>
+            </div>
+          </div>
+
+          <div class="glass-card">
+            <div class="card-title">Overlay phụ đề nổi (Dùng game chế độ Borderless Windowed)</div>
+            <div class="form-grid">
+              <div class="switch-row span-2">
+                <span>Hiện khung phụ đề nổi trên game</span>
+                <label class="ios-switch"><input type="checkbox" id="overlay_enabled" /><span class="slider"></span></label>
+              </div>
+              <div class="switch-row span-2">
+                <span>Hiện cả câu gốc phía trên bản dịch</span>
+                <label class="ios-switch"><input type="checkbox" id="overlay_show_original" /><span class="slider"></span></label>
+              </div>
+              <label class="field">
+                <span>Cỡ chữ (px)</span>
+                <input type="number" id="overlay_font_size" min="12" max="42" />
+              </label>
+              <label class="field">
+                <span>Độ mờ nền (60–240)</span>
+                <input type="number" id="overlay_bg_opacity" min="60" max="240" />
+              </label>
+              <label class="field">
+                <span>Chiều rộng (px)</span>
+                <input type="number" id="overlay_width" min="400" max="2000" step="20" />
+              </label>
+              <div class="field align-end">
+                <button id="btn-preview-ov" class="ghost-pill spring-btn" type="button">Hiện thử Overlay</button>
+              </div>
+            </div>
+          </div>
+        </section>
+
+        <footer class="statusbar" id="statusbar">Sẵn sàng • Nhấn F10 khoanh vùng phụ đề để tự động bắt đầu.</footer>
+      </main>
+    </div>
+  </div>
+
+  <script src="app.js"></script>
+</body>
+</html>

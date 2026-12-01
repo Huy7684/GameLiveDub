@@ -1,0 +1,370 @@
+use crate::config::AppConfig;
+use parking_lot::Mutex;
+use reqwest::Client;
+use serde_json::json;
+use std::collections::{HashMap, VecDeque};
+
+pub fn parse_glossary(raw: &str) -> Vec<(String, String)> {
+    raw.lines()
+        .filter_map(|line| {
+            let trimmed = line.trim();
+            if trimmed.is_empty() || trimmed.starts_with('#') {
+                return None;
+            }
+            let (s, d) = trimmed.split_once('=')?;
+            let src = s.trim();
+            let dst = d.trim();
+            if src.is_empty() || dst.is_empty() {
+                None
+            } else {
+                Some((src.to_string(), dst.to_string()))
+            }
+        })
+        .collect()
+}
+
+pub fn apply_glossary(text: &str, pairs: &[(String, String)]) -> String {
+    let mut out = text.to_string();
+    for (src, dst) in pairs {
+        if out.contains(src.as_str()) {
+            out = out.replace(src.as_str(), dst.as_str());
+        }
+    }
+    out
+}
+
+pub struct TranslatorEngine {
+    cache: Mutex<HashMap<(String, String, String, String), String>>,
+    cache_order: Mutex<VecDeque<(String, String, String, String)>>,
+    history: Mutex<VecDeque<(String, String)>>,
+}
+
+impl TranslatorEngine {
+    pub fn new() -> Self {
+        Self {
+            cache: Mutex::new(HashMap::new()),
+            cache_order: Mutex::new(VecDeque::new()),
+            history: Mutex::new(VecDeque::with_capacity(6)),
+        }
+    }
+
+    pub fn clear_history(&self) {
+        self.history.lock().clear();
+    }
+
+    pub async fn translate(
+        &self,
+        client: &Client,
+        text: &str,
+        cfg: &AppConfig,
+    ) -> Result<String, String> {
+        let text = text.trim();
+        if text.is_empty() {
+            return Ok(String::new());
+        }
+        let src = if cfg.source_lang.is_empty() {
+            "auto"
+        } else {
+            cfg.source_lang.as_str()
+        };
+        let dst = if cfg.target_lang.is_empty() {
+            "vi"
+        } else {
+            cfg.target_lang.as_str()
+        };
+        if src != "auto" && src.eq_ignore_ascii_case(dst) {
+            return Ok(text.to_string());
+        }
+
+        let key = (
+            cfg.translator_engine.clone(),
+            src.to_string(),
+            dst.to_string(),
+            text.to_string(),
+        );
+        if let Some(hit) = self.cache.lock().get(&key).cloned() {
+            return Ok(hit);
+        }
+
+        let translated = match cfg.translator_engine.as_str() {
+            "gemini" => self.translate_gemini(client, text, cfg).await?,
+            "openai" | "groq" => self.translate_openai_compat(client, text, cfg).await?,
+            "ollama" => self.translate_ollama(client, text, cfg).await?,
+            _ => {
+                let raw = self.translate_google_free(client, text, src, dst).await?;
+                let pairs = parse_glossary(&cfg.glossary);
+                if pairs.is_empty() {
+                    raw
+                } else {
+                    apply_glossary(&raw, &pairs)
+                }
+            }
+        };
+
+        let cleaned = translated.trim().to_string();
+        if !cleaned.is_empty() {
+            let mut cache = self.cache.lock();
+            let mut order = self.cache_order.lock();
+            if cache.len() >= 256 {
+                if let Some(old_k) = order.pop_front() {
+                    cache.remove(&old_k);
+                }
+            }
+            cache.insert(key.clone(), cleaned.clone());
+            order.push_back(key);
+
+            let mut hist = self.history.lock();
+            if hist.len() >= 5 {
+                hist.pop_front();
+            }
+            hist.push_back((text.to_string(), cleaned.clone()));
+        }
+        Ok(cleaned)
+    }
+
+    async fn translate_google_free(
+        &self,
+        client: &Client,
+        text: &str,
+        src: &str,
+        dst: &str,
+    ) -> Result<String, String> {
+        let resp = client
+            .get("https://translate.googleapis.com/translate_a/single")
+            .query(&[
+                ("client", "gtx"),
+                ("sl", src),
+                ("tl", dst),
+                ("dt", "t"),
+                ("q", text),
+            ])
+            .send()
+            .await
+            .map_err(|e| format!("Google Translate request error: {e}"))?;
+
+        let status = resp.status();
+        let val: serde_json::Value = resp
+            .json()
+            .await
+            .map_err(|e| format!("Google Translate parse error: {e}"))?;
+        if !status.is_success() {
+            return Err(format!("Google Translate HTTP {status}"));
+        }
+        let mut out = String::new();
+        if let Some(segs) = val[0].as_array() {
+            for seg in segs {
+                if let Some(part) = seg[0].as_str() {
+                    out.push_str(part);
+                }
+            }
+        }
+        Ok(out)
+    }
+
+    fn build_llm_prompt(&self, text: &str, cfg: &AppConfig) -> (String, String) {
+        let mut sys = format!(
+            "You are a live video game dialogue translator & dubbing script writer. \
+            Translate from {} to {}. Output ONLY the natural, concise spoken translation \
+            suitable for live voice dubbing. No quotes, notes, or markdown.",
+            cfg.source_lang, cfg.target_lang
+        );
+        if !cfg.game_context.trim().is_empty() {
+            sys.push_str(&format!("\nGame context / tone: {}", cfg.game_context.trim()));
+        }
+        let pairs = parse_glossary(&cfg.glossary);
+        if !pairs.is_empty() {
+            let terms = pairs
+                .iter()
+                .take(25)
+                .map(|(s, d)| format!("{s} -> {d}"))
+                .collect::<Vec<_>>()
+                .join("; ");
+            sys.push_str(&format!("\nGlossary (must follow): {terms}"));
+        }
+
+        let hist_lines: Vec<String> = self
+            .history
+            .lock()
+            .iter()
+            .rev()
+            .take(3)
+            .rev()
+            .map(|(s, t)| format!("- {s} => {t}"))
+            .collect();
+        let user = if hist_lines.is_empty() {
+            format!("Translate this line:\n{text}")
+        } else {
+            format!(
+                "Recent dialogue context:\n{}\n\nTranslate this line:\n{text}",
+                hist_lines.join("\n")
+            )
+        };
+        (sys, user)
+    }
+
+    async fn translate_gemini(
+        &self,
+        client: &Client,
+        text: &str,
+        cfg: &AppConfig,
+    ) -> Result<String, String> {
+        let key = cfg.ai_api_key.trim();
+        if key.is_empty() {
+            return Err("Thiếu Gemini API Key".into());
+        }
+        let model = if cfg.ai_model.trim().is_empty() {
+            "gemini-2.5-flash"
+        } else {
+            cfg.ai_model.trim()
+        };
+        let (sys, user) = self.build_llm_prompt(text, cfg);
+        let url = format!(
+            "https://generativelanguage.googleapis.com/v1beta/models/{model}:generateContent?key={key}"
+        );
+        let payload = json!({
+            "system_instruction": { "parts": [{ "text": sys }] },
+            "contents": [{ "role": "user", "parts": [{ "text": user }] }],
+            "generationConfig": { "temperature": 0.2, "maxOutputTokens": 256 }
+        });
+        let resp = client
+            .post(url)
+            .json(&payload)
+            .send()
+            .await
+            .map_err(|e| format!("Gemini Translate error: {e}"))?;
+        let status = resp.status();
+        let val: serde_json::Value = resp
+            .json()
+            .await
+            .map_err(|e| format!("Gemini parse error: {e}"))?;
+        if !status.is_success() {
+            return Err(format!("Gemini HTTP {status}: {val}"));
+        }
+        let out = val["candidates"][0]["content"]["parts"]
+            .as_array()
+            .map(|arr| {
+                arr.iter()
+                    .filter_map(|p| p["text"].as_str())
+                    .collect::<Vec<_>>()
+                    .join("")
+            })
+            .unwrap_or_default();
+        Ok(out)
+    }
+
+    async fn translate_openai_compat(
+        &self,
+        client: &Client,
+        text: &str,
+        cfg: &AppConfig,
+    ) -> Result<String, String> {
+        let key = cfg.ai_api_key.trim();
+        if key.is_empty() {
+            return Err(format!("Thiếu API Key cho {}", cfg.translator_engine));
+        }
+        let (default_url, default_model) = if cfg.translator_engine == "groq" {
+            ("https://api.groq.com/openai/v1", "llama-3.3-70b-versatile")
+        } else {
+            ("https://api.openai.com/v1", "gpt-4o-mini")
+        };
+        let base_url = if cfg.ai_base_url.trim().is_empty() {
+            default_url
+        } else {
+            cfg.ai_base_url.trim().trim_end_matches('/')
+        };
+        let model = if cfg.ai_model.trim().is_empty() {
+            default_model
+        } else {
+            cfg.ai_model.trim()
+        };
+
+        let (sys, user) = self.build_llm_prompt(text, cfg);
+        let payload = json!({
+            "model": model,
+            "temperature": 0.2,
+            "max_tokens": 256,
+            "messages": [
+                { "role": "system", "content": sys },
+                { "role": "user", "content": user }
+            ]
+        });
+        let resp = client
+            .post(format!("{base_url}/chat/completions"))
+            .bearer_auth(key)
+            .json(&payload)
+            .send()
+            .await
+            .map_err(|e| format!("LLM request error: {e}"))?;
+        let status = resp.status();
+        let val: serde_json::Value = resp
+            .json()
+            .await
+            .map_err(|e| format!("LLM parse error: {e}"))?;
+        if !status.is_success() {
+            return Err(format!("LLM HTTP {status}: {val}"));
+        }
+        Ok(val["choices"][0]["message"]["content"]
+            .as_str()
+            .unwrap_or("")
+            .to_string())
+    }
+
+    async fn translate_ollama(
+        &self,
+        client: &Client,
+        text: &str,
+        cfg: &AppConfig,
+    ) -> Result<String, String> {
+        let base_url = if cfg.ai_base_url.trim().is_empty() {
+            "http://localhost:11434"
+        } else {
+            cfg.ai_base_url.trim().trim_end_matches('/')
+        };
+        let model = if cfg.ai_model.trim().is_empty() {
+            "qwen2.5:7b"
+        } else {
+            cfg.ai_model.trim()
+        };
+        let (sys, user) = self.build_llm_prompt(text, cfg);
+        let payload = json!({
+            "model": model,
+            "stream": false,
+            "messages": [
+                { "role": "system", "content": sys },
+                { "role": "user", "content": user }
+            ]
+        });
+        let resp = client
+            .post(format!("{base_url}/api/chat"))
+            .json(&payload)
+            .send()
+            .await
+            .map_err(|e| format!("Ollama error: {e}"))?;
+        let status = resp.status();
+        let val: serde_json::Value = resp
+            .json()
+            .await
+            .map_err(|e| format!("Ollama parse error: {e}"))?;
+        if !status.is_success() {
+            return Err(format!("Ollama HTTP {status}: {val}"));
+        }
+        Ok(val["message"]["content"]
+            .as_str()
+            .unwrap_or("")
+            .to_string())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn glossary_works() {
+        let pairs = parse_glossary("Tarnished=Kẻ Bị Ruồng Bỏ\n# comment\nGrace=Ân Điển");
+        assert_eq!(pairs.len(), 2);
+        let out = apply_glossary("Rise, Tarnished, seek Grace.", &pairs);
+        assert!(out.contains("Kẻ Bị Ruồng Bỏ"));
+        assert!(out.contains("Ân Điển"));
+    }
+}

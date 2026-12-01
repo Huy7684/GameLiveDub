@@ -1,0 +1,330 @@
+use crate::config::{AppConfig, OcrRegion};
+use base64::{engine::general_purpose::STANDARD as B64, Engine as _};
+use image::codecs::png::PngEncoder;
+use image::{ColorType, ImageEncoder};
+use reqwest::Client;
+use serde_json::json;
+use xcap::Monitor;
+
+pub fn capture_region_rgba(region: &OcrRegion) -> Result<(u32, u32, Vec<u8>), String> {
+    if !region.is_valid() {
+        return Err("Invalid OCR region".into());
+    }
+    let monitors = Monitor::all().map_err(|e| format!("Monitor::all failed: {e}"))?;
+    let mut chosen = None;
+    for m in &monitors {
+        let mx = m.x().unwrap_or(0);
+        let my = m.y().unwrap_or(0);
+        let mw = m.width().unwrap_or(0) as i32;
+        let mh = m.height().unwrap_or(0) as i32;
+        if region.left >= mx && region.left < mx + mw && region.top >= my && region.top < my + mh {
+            chosen = Some(m);
+            break;
+        }
+    }
+    let monitor = chosen
+        .or_else(|| monitors.first())
+        .ok_or_else(|| "No monitor available".to_string())?;
+
+    let mx = monitor.x().unwrap_or(0);
+    let my = monitor.y().unwrap_or(0);
+
+    let img = monitor
+        .capture_image()
+        .map_err(|e| format!("capture_image failed: {e}"))?;
+
+    let img_w = img.width() as i32;
+    let img_h = img.height() as i32;
+    let local_x = (region.left - mx).clamp(0, (img_w - 1).max(0));
+    let local_y = (region.top - my).clamp(0, (img_h - 1).max(0));
+    let w = (region.width as i32).min(img_w - local_x).max(1) as u32;
+    let h = (region.height as i32).min(img_h - local_y).max(1) as u32;
+
+    let raw = img.as_raw();
+    let stride = (img_w as usize) * 4;
+    let row_bytes = (w as usize) * 4;
+    let mut cropped = Vec::with_capacity((w as usize) * (h as usize) * 4);
+    for row in 0..(h as usize) {
+        let start = ((local_y as usize) + row) * stride + (local_x as usize) * 4;
+        cropped.extend_from_slice(&raw[start..start + row_bytes]);
+    }
+    Ok((w, h, cropped))
+}
+
+pub fn downsample_luma(rgba: &[u8], width: u32, height: u32) -> Vec<u8> {
+    let gw = 96usize;
+    let gh = 32usize;
+    let mut out = Vec::with_capacity(gw * gh);
+    if width == 0 || height == 0 || rgba.len() < (width * height * 4) as usize {
+        return out;
+    }
+    for gy in 0..gh {
+        let y = (gy * height as usize) / gh;
+        for gx in 0..gw {
+            let x = (gx * width as usize) / gw;
+            let idx = (y * width as usize + x) * 4;
+            let r = rgba[idx] as u32;
+            let g = rgba[idx + 1] as u32;
+            let b = rgba[idx + 2] as u32;
+            let luma = ((r * 77 + g * 150 + b * 29) >> 8) as u8;
+            out.push(luma);
+        }
+    }
+    out
+}
+
+pub fn mean_luma_diff(a: &[u8], b: &[u8]) -> f32 {
+    if a.len() != b.len() || a.is_empty() {
+        return 255.0;
+    }
+    let sum: u64 = a
+        .iter()
+        .zip(b.iter())
+        .map(|(&x, &y)| x.abs_diff(y) as u64)
+        .sum();
+    sum as f32 / a.len() as f32
+}
+
+#[cfg(windows)]
+pub fn init_winrt_thread() {
+    use windows::Win32::System::WinRT::{RoInitialize, RO_INIT_MULTITHREADED};
+    unsafe {
+        let _ = RoInitialize(RO_INIT_MULTITHREADED);
+    }
+}
+
+#[cfg(not(windows))]
+pub fn init_winrt_thread() {}
+
+#[cfg(windows)]
+fn create_win_ocr_engine(source_lang: &str) -> Result<windows::Media::Ocr::OcrEngine, String> {
+    use windows::core::HSTRING;
+    use windows::Globalization::Language;
+    use windows::Media::Ocr::OcrEngine;
+
+    let tag = match source_lang {
+        "en" => Some("en-US"),
+        "ja" => Some("ja-JP"),
+        "zh-CN" => Some("zh-Hans-CN"),
+        "zh-TW" => Some("zh-Hant-TW"),
+        "ko" => Some("ko-KR"),
+        _ => None,
+    };
+
+    if let Some(t) = tag {
+        if let Ok(lang) = Language::CreateLanguage(&HSTRING::from(t)) {
+            if OcrEngine::IsLanguageSupported(&lang).unwrap_or(false) {
+                if let Ok(eng) = OcrEngine::TryCreateFromLanguage(&lang) {
+                    return Ok(eng);
+                }
+            }
+        }
+    }
+
+    if let Ok(eng) = OcrEngine::TryCreateFromUserProfileLanguages() {
+        return Ok(eng);
+    }
+
+    if let Ok(langs) = OcrEngine::AvailableRecognizerLanguages() {
+        if let Ok(first) = langs.GetAt(0) {
+            if let Ok(eng) = OcrEngine::TryCreateFromLanguage(&first) {
+                return Ok(eng);
+            }
+        }
+    }
+
+    Err("Không tìm thấy gói ngôn ngữ Windows OCR nào trên máy".into())
+}
+
+#[cfg(windows)]
+pub fn windows_ocr_rgba(rgba: &[u8], width: u32, height: u32, source_lang: &str) -> Result<String, String> {
+    use windows::core::Interface;
+    use windows::Graphics::Imaging::{BitmapBufferAccessMode, BitmapPixelFormat, SoftwareBitmap};
+    use windows::Win32::System::WinRT::IMemoryBufferByteAccess;
+
+    let software_bitmap = SoftwareBitmap::Create(BitmapPixelFormat::Rgba8, width as i32, height as i32)
+        .map_err(|e| format!("SoftwareBitmap::Create failed: {e}"))?;
+
+    {
+        let bitmap_buffer = software_bitmap
+            .LockBuffer(BitmapBufferAccessMode::Write)
+            .map_err(|e| format!("LockBuffer failed: {e}"))?;
+        let interop: IMemoryBufferByteAccess = bitmap_buffer
+            .cast()
+            .map_err(|e| format!("IMemoryBufferByteAccess cast failed: {e}"))?;
+
+        let mut ptr = std::ptr::null_mut();
+        let mut cap = 0u32;
+        unsafe {
+            interop
+                .GetBuffer(&mut ptr, &mut cap)
+                .map_err(|e| format!("GetBuffer failed: {e}"))?;
+            let slice = std::slice::from_raw_parts_mut(ptr, cap as usize);
+            let copy_len = rgba.len().min(slice.len());
+            slice[..copy_len].copy_from_slice(&rgba[..copy_len]);
+        }
+    }
+
+    let engine = create_win_ocr_engine(source_lang)?;
+
+    let op = engine
+        .RecognizeAsync(&software_bitmap)
+        .map_err(|e| format!("RecognizeAsync failed: {e}"))?;
+    let res = op
+        .get()
+        .map_err(|e| format!("RecognizeAsync.get failed: {e}"))?;
+
+    let text = res
+        .Text()
+        .map_err(|e| format!("OcrResult::Text failed: {e}"))?
+        .to_string_lossy();
+    Ok(text.split_whitespace().collect::<Vec<_>>().join(" "))
+}
+
+#[cfg(not(windows))]
+pub fn windows_ocr_rgba(_rgba: &[u8], _width: u32, _height: u32, _source_lang: &str) -> Result<String, String> {
+    Err("Windows OCR is only supported on Windows".into())
+}
+
+fn encode_png_b64(rgba: &[u8], width: u32, height: u32) -> Result<String, String> {
+    let mut png_bytes = Vec::new();
+    let encoder = PngEncoder::new(&mut png_bytes);
+    encoder
+        .write_image(rgba, width, height, ColorType::Rgba8.into())
+        .map_err(|e| format!("PNG encode failed: {e}"))?;
+    Ok(B64.encode(&png_bytes))
+}
+
+pub async fn run_ocr(
+    client: &Client,
+    rgba: Vec<u8>,
+    width: u32,
+    height: u32,
+    cfg: &AppConfig,
+) -> Result<String, String> {
+    match cfg.ocr_engine.as_str() {
+        "gemini_vision" => ocr_gemini_vision(client, &rgba, width, height, cfg).await,
+        "openai_vision" => ocr_openai_vision(client, &rgba, width, height, cfg).await,
+        _ => {
+            let lang = cfg.source_lang.clone();
+            tokio::task::spawn_blocking(move || {
+                init_winrt_thread();
+                windows_ocr_rgba(&rgba, width, height, &lang)
+            })
+            .await
+            .map_err(|e| format!("OCR join error: {e}"))?
+        }
+    }
+}
+
+async fn ocr_gemini_vision(
+    client: &Client,
+    rgba: &[u8],
+    width: u32,
+    height: u32,
+    cfg: &AppConfig,
+) -> Result<String, String> {
+    let api_key = cfg.ai_api_key.trim();
+    if api_key.is_empty() {
+        return Err("Thiếu Gemini API Key cho Vision OCR".into());
+    }
+    let model = if cfg.ai_model.trim().is_empty() {
+        "gemini-2.5-flash"
+    } else {
+        cfg.ai_model.trim()
+    };
+    let b64 = encode_png_b64(rgba, width, height)?;
+    let url = format!(
+        "https://generativelanguage.googleapis.com/v1beta/models/{model}:generateContent?key={api_key}"
+    );
+    let payload = json!({
+        "contents": [{
+            "role": "user",
+            "parts": [
+                { "text": "Read ONLY the dialogue or subtitle text visible in this game screenshot crop. Preserve original language. If there is no dialogue text, return an empty string." },
+                { "inline_data": { "mime_type": "image/png", "data": b64 } }
+            ]
+        }],
+        "generationConfig": { "temperature": 0.0, "maxOutputTokens": 200 }
+    });
+    let resp = client
+        .post(url)
+        .json(&payload)
+        .send()
+        .await
+        .map_err(|e| format!("Gemini Vision request failed: {e}"))?;
+    let status = resp.status();
+    let val: serde_json::Value = resp
+        .json()
+        .await
+        .map_err(|e| format!("Gemini Vision parse failed: {e}"))?;
+    if !status.is_success() {
+        return Err(format!("Gemini Vision HTTP {status}: {val}"));
+    }
+    let text = val["candidates"][0]["content"]["parts"]
+        .as_array()
+        .map(|arr| {
+            arr.iter()
+                .filter_map(|p| p["text"].as_str())
+                .collect::<Vec<_>>()
+                .join("")
+        })
+        .unwrap_or_default();
+    Ok(text.trim().to_string())
+}
+
+async fn ocr_openai_vision(
+    client: &Client,
+    rgba: &[u8],
+    width: u32,
+    height: u32,
+    cfg: &AppConfig,
+) -> Result<String, String> {
+    let api_key = cfg.ai_api_key.trim();
+    if api_key.is_empty() {
+        return Err("Thiếu OpenAI API Key cho Vision OCR".into());
+    }
+    let base_url = if cfg.ai_base_url.trim().is_empty() {
+        "https://api.openai.com/v1"
+    } else {
+        cfg.ai_base_url.trim().trim_end_matches('/')
+    };
+    let model = if cfg.ai_model.trim().is_empty() {
+        "gpt-4o-mini"
+    } else {
+        cfg.ai_model.trim()
+    };
+    let b64 = encode_png_b64(rgba, width, height)?;
+    let payload = json!({
+        "model": model,
+        "temperature": 0.0,
+        "max_tokens": 200,
+        "messages": [{
+            "role": "user",
+            "content": [
+                { "type": "text", "text": "Read ONLY the subtitle or dialogue text in this game screenshot crop. Reply with the exact text only, or empty string if none." },
+                { "type": "image_url", "image_url": { "url": format!("data:image/png;base64,{b64}") } }
+            ]
+        }]
+    });
+    let resp = client
+        .post(format!("{base_url}/chat/completions"))
+        .bearer_auth(api_key)
+        .json(&payload)
+        .send()
+        .await
+        .map_err(|e| format!("OpenAI Vision request failed: {e}"))?;
+    let status = resp.status();
+    let val: serde_json::Value = resp
+        .json()
+        .await
+        .map_err(|e| format!("OpenAI Vision parse failed: {e}"))?;
+    if !status.is_success() {
+        return Err(format!("OpenAI Vision HTTP {status}: {val}"));
+    }
+    Ok(val["choices"][0]["message"]["content"]
+        .as_str()
+        .unwrap_or("")
+        .trim()
+        .to_string())
+}
