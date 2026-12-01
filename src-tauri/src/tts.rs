@@ -2,11 +2,13 @@ use crate::config::AppConfig;
 use parking_lot::Mutex;
 use reqwest::Client;
 use rodio::{Decoder, OutputStream, Sink};
+use std::collections::{HashMap, VecDeque};
 use std::io::Cursor;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::mpsc::{self, Sender};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
+use tauri::{AppHandle, Emitter};
 
 pub fn split_tts_chunks(text: &str, max_len: usize) -> Vec<String> {
     let cleaned = text.split_whitespace().collect::<Vec<_>>().join(" ");
@@ -17,10 +19,12 @@ pub fn split_tts_chunks(text: &str, max_len: usize) -> Vec<String> {
         return vec![cleaned];
     }
 
+    // Prefer splitting at natural clause boundaries first so chunk 0 speaks as quickly as possible
     let mut chunks = Vec::new();
     let mut current = String::new();
     for word in cleaned.split_whitespace() {
-        if current.chars().count() + word.chars().count() + 1 > max_len && !current.is_empty() {
+        let next_len = current.chars().count() + word.chars().count() + 1;
+        if next_len > max_len && !current.is_empty() {
             chunks.push(current.trim().to_string());
             current.clear();
         }
@@ -28,6 +32,12 @@ pub fn split_tts_chunks(text: &str, max_len: usize) -> Vec<String> {
             current.push(' ');
         }
         current.push_str(word);
+
+        let ends_clause = word.ends_with([',', '.', '!', '?', ';', '…']);
+        if ends_clause && current.chars().count() >= 32 {
+            chunks.push(current.trim().to_string());
+            current.clear();
+        }
     }
     if !current.trim().is_empty() {
         chunks.push(current.trim().to_string());
@@ -45,11 +55,15 @@ enum PlayerCmd {
     StopAll,
 }
 
+type Mp3Cache = Arc<Mutex<(HashMap<(String, String), Vec<u8>>, VecDeque<(String, String)>)>>;
+
 pub struct TtsEngine {
     muted: Arc<AtomicBool>,
     speaking_until: Arc<Mutex<Instant>>,
     is_playing: Arc<AtomicBool>,
+    speech_gen: Arc<AtomicU64>,
     player_tx: Sender<PlayerCmd>,
+    cache: Mp3Cache,
 }
 
 impl TtsEngine {
@@ -57,6 +71,8 @@ impl TtsEngine {
         let muted = Arc::new(AtomicBool::new(false));
         let is_playing = Arc::new(AtomicBool::new(false));
         let speaking_until = Arc::new(Mutex::new(Instant::now()));
+        let speech_gen = Arc::new(AtomicU64::new(0));
+        let cache = Arc::new(Mutex::new((HashMap::new(), VecDeque::with_capacity(128))));
         let (tx, rx) = mpsc::channel::<PlayerCmd>();
 
         let playing_flag = is_playing.clone();
@@ -71,7 +87,7 @@ impl TtsEngine {
             };
 
             loop {
-                match rx.recv_timeout(Duration::from_millis(80)) {
+                match rx.recv_timeout(Duration::from_millis(60)) {
                     Ok(PlayerCmd::Play {
                         mp3,
                         volume,
@@ -98,13 +114,13 @@ impl TtsEngine {
                             sink = new_sink;
                         }
                         if playing_flag.swap(false, Ordering::Relaxed) {
-                            *until_lock.lock() = Instant::now() + Duration::from_millis(350);
+                            *until_lock.lock() = Instant::now() + Duration::from_millis(320);
                         }
                     }
                     Err(mpsc::RecvTimeoutError::Timeout) => {
                         if sink.empty() {
                             if playing_flag.swap(false, Ordering::Relaxed) {
-                                *until_lock.lock() = Instant::now() + Duration::from_millis(350);
+                                *until_lock.lock() = Instant::now() + Duration::from_millis(320);
                             }
                         } else {
                             playing_flag.store(true, Ordering::Relaxed);
@@ -119,7 +135,9 @@ impl TtsEngine {
             muted,
             speaking_until,
             is_playing,
+            speech_gen,
             player_tx: tx,
+            cache,
         }
     }
 
@@ -130,11 +148,13 @@ impl TtsEngine {
     pub fn set_muted(&self, muted: bool) {
         self.muted.store(muted, Ordering::Relaxed);
         if muted {
+            self.speech_gen.fetch_add(1, Ordering::SeqCst);
             self.stop_current();
         }
     }
 
     pub fn stop_current(&self) {
+        self.speech_gen.fetch_add(1, Ordering::SeqCst);
         let _ = self.player_tx.send(PlayerCmd::StopAll);
     }
 
@@ -142,59 +162,164 @@ impl TtsEngine {
         self.is_playing.load(Ordering::Relaxed) || Instant::now() < *self.speaking_until.lock()
     }
 
+    /// Fire-and-forget ultra-low-latency dubbing: cancels older in-flight TTS immediately
+    /// and spawns concurrent chunk prefetching without blocking the OCR loop.
+    pub fn speak_detached(&self, app: AppHandle, client: Client, text: String, cfg: AppConfig) {
+        if !cfg.dubbing_enabled || self.is_muted() {
+            return;
+        }
+        let my_gen = self.speech_gen.fetch_add(1, Ordering::SeqCst) + 1;
+        if cfg.interrupt_previous_tts {
+            let _ = self.player_tx.send(PlayerCmd::StopAll);
+        }
+
+        let muted = self.muted.clone();
+        let speech_gen = self.speech_gen.clone();
+        let player_tx = self.player_tx.clone();
+        let cache = self.cache.clone();
+
+        tauri::async_runtime::spawn(async move {
+            if let Err(err) = speak_with_shared(
+                &client,
+                &text,
+                &cfg,
+                my_gen,
+                &muted,
+                &speech_gen,
+                &player_tx,
+                &cache,
+            )
+            .await
+            {
+                let _ = app.emit("pipeline-error", format!("TTS error: {err}"));
+            }
+        });
+    }
+
     pub async fn speak(&self, client: &Client, text: &str, cfg: &AppConfig) -> Result<(), String> {
         if !cfg.dubbing_enabled || self.is_muted() {
             return Ok(());
         }
-        let chunks = split_tts_chunks(text, 180);
-        if chunks.is_empty() {
-            return Ok(());
+        let my_gen = self.speech_gen.fetch_add(1, Ordering::SeqCst) + 1;
+        if cfg.interrupt_previous_tts {
+            let _ = self.player_tx.send(PlayerCmd::StopAll);
         }
-        let lang = if cfg.target_lang.trim().is_empty() {
-            "vi"
-        } else {
-            cfg.target_lang.trim()
-        };
-        let vol = cfg.tts_volume as f32 / 100.0;
-        let speed = cfg.tts_speed.clamp(0.75, 1.65);
-
-        for (idx, chunk) in chunks.into_iter().enumerate() {
-            if self.is_muted() {
-                break;
-            }
-            let resp = client
-                .get("https://translate.google.com/translate_tts")
-                .query(&[
-                    ("ie", "UTF-8"),
-                    ("tl", lang),
-                    ("client", "tw-ob"),
-                    ("ttsspeed", "1"),
-                    ("q", chunk.as_str()),
-                ])
-                .header("User-Agent", "Mozilla/5.0")
-                .send()
-                .await
-                .map_err(|e| format!("Google TTS error: {e}"))?;
-
-            if !resp.status().is_success() {
-                return Err(format!("Google TTS HTTP {}", resp.status()));
-            }
-            let bytes = resp
-                .bytes()
-                .await
-                .map_err(|e| format!("Google TTS bytes error: {e}"))?;
-            if bytes.is_empty() {
-                continue;
-            }
-            let _ = self.player_tx.send(PlayerCmd::Play {
-                mp3: bytes.to_vec(),
-                volume: vol,
-                speed,
-                interrupt: idx == 0 && cfg.interrupt_previous_tts,
-            });
-        }
-        Ok(())
+        speak_with_shared(
+            client,
+            text,
+            cfg,
+            my_gen,
+            &self.muted,
+            &self.speech_gen,
+            &self.player_tx,
+            &self.cache,
+        )
+        .await
     }
+}
+
+async fn fetch_mp3_cached(
+    client: &Client,
+    cache: &Mp3Cache,
+    lang: &str,
+    chunk: &str,
+) -> Result<Vec<u8>, String> {
+    let key = (lang.to_string(), chunk.to_string());
+    if let Some(hit) = cache.lock().0.get(&key).cloned() {
+        return Ok(hit);
+    }
+
+    let resp = client
+        .get("https://translate.google.com/translate_tts")
+        .timeout(Duration::from_millis(2500))
+        .query(&[
+            ("ie", "UTF-8"),
+            ("tl", lang),
+            ("client", "tw-ob"),
+            ("ttsspeed", "1"),
+            ("q", chunk),
+        ])
+        .header("User-Agent", "Mozilla/5.0")
+        .send()
+        .await
+        .map_err(|e| format!("Google TTS error: {e}"))?;
+
+    if !resp.status().is_success() {
+        return Err(format!("Google TTS HTTP {}", resp.status()));
+    }
+    let bytes = resp
+        .bytes()
+        .await
+        .map_err(|e| format!("Google TTS bytes error: {e}"))?
+        .to_vec();
+    if !bytes.is_empty() {
+        let mut guard = cache.lock();
+        if guard.0.len() >= 128 {
+            if let Some(old) = guard.1.pop_front() {
+                guard.0.remove(&old);
+            }
+        }
+        guard.0.insert(key.clone(), bytes.clone());
+        guard.1.push_back(key);
+    }
+    Ok(bytes)
+}
+
+#[allow(clippy::too_many_arguments)]
+async fn speak_with_shared(
+    client: &Client,
+    text: &str,
+    cfg: &AppConfig,
+    my_gen: u64,
+    muted: &Arc<AtomicBool>,
+    speech_gen: &Arc<AtomicU64>,
+    player_tx: &Sender<PlayerCmd>,
+    cache: &Mp3Cache,
+) -> Result<(), String> {
+    let chunks = split_tts_chunks(text, 110);
+    if chunks.is_empty() {
+        return Ok(());
+    }
+    let lang = if cfg.target_lang.trim().is_empty() {
+        "vi"
+    } else {
+        cfg.target_lang.trim()
+    };
+    let vol = cfg.tts_volume as f32 / 100.0;
+    let speed = cfg.tts_speed.clamp(0.75, 1.65);
+
+    // Prefetch up to 3 clauses concurrently so clause 0 plays immediately and clause 1..2 have 0ms gap
+    let mut handles = Vec::with_capacity(chunks.len());
+    for chunk in chunks {
+        let c = client.clone();
+        let ch = cache.clone();
+        let l = lang.to_string();
+        handles.push(tauri::async_runtime::spawn(async move {
+            fetch_mp3_cached(&c, &ch, &l, &chunk).await
+        }));
+    }
+
+    for (idx, h) in handles.into_iter().enumerate() {
+        if muted.load(Ordering::Relaxed) || speech_gen.load(Ordering::Relaxed) != my_gen {
+            break;
+        }
+        let bytes = h
+            .await
+            .map_err(|e| format!("TTS prefetch join: {e}"))??;
+        if bytes.is_empty()
+            || muted.load(Ordering::Relaxed)
+            || speech_gen.load(Ordering::Relaxed) != my_gen
+        {
+            break;
+        }
+        let _ = player_tx.send(PlayerCmd::Play {
+            mp3: bytes,
+            volume: vol,
+            speed,
+            interrupt: idx == 0 && cfg.interrupt_previous_tts,
+        });
+    }
+    Ok(())
 }
 
 #[cfg(test)]

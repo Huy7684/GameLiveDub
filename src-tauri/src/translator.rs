@@ -189,11 +189,33 @@ impl TranslatorEngine {
         src: &str,
         dst: &str,
     ) -> Result<String, String> {
-        if let Ok(res) = self.translate_google_clients5(client, text, src, dst).await {
-            if !res.is_empty() {
-                return Ok(res);
+        let f1 = self.translate_google_clients5(client, text, src, dst);
+        tokio::pin!(f1);
+        match tokio::time::timeout(std::time::Duration::from_millis(350), &mut f1).await {
+            Ok(Ok(res)) if !res.is_empty() => return Ok(res),
+            Ok(_) => {}
+            Err(_) => {
+                // Hedged race after 350ms so slow routes never bottleneck live translation
+                let f2 = self.translate_google_gtx(client, text, src, dst);
+                tokio::select! {
+                    r1 = &mut f1 => {
+                        if let Ok(res) = r1 {
+                            if !res.is_empty() {
+                                return Ok(res);
+                            }
+                        }
+                    }
+                    r2 = f2 => {
+                        if let Ok(res) = r2 {
+                            if !res.is_empty() {
+                                return Ok(res);
+                            }
+                        }
+                    }
+                }
             }
         }
+
         if let Ok(res) = self.translate_google_gtx(client, text, src, dst).await {
             if !res.is_empty() {
                 return Ok(res);
@@ -211,6 +233,7 @@ impl TranslatorEngine {
     ) -> Result<String, String> {
         let resp = client
             .get("https://clients5.google.com/translate_a/t")
+            .timeout(std::time::Duration::from_millis(2400))
             .query(&[
                 ("client", "dict-chrome-ex"),
                 ("sl", src),
@@ -244,6 +267,7 @@ impl TranslatorEngine {
     ) -> Result<String, String> {
         let resp = client
             .get("https://translate.googleapis.com/translate_a/single")
+            .timeout(std::time::Duration::from_millis(2400))
             .query(&[
                 ("client", "gtx"),
                 ("sl", src),

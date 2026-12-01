@@ -109,7 +109,7 @@ impl Default for AppConfig {
             target_lang: "vi".into(),
             capture_mode: "both".into(),
             ocr_engine: "windows_ocr".into(),
-            ocr_interval_ms: 400,
+            ocr_interval_ms: 200,
             ocr_diff_threshold: 2.8,
             ocr_region: OcrRegion::default(),
             auto_subtitle_mode: true,
@@ -133,7 +133,7 @@ impl Default for AppConfig {
             dubbing_enabled: true,
             tts_engine: "google_tts".into(),
             tts_volume: 90,
-            tts_speed: 1.15,
+            tts_speed: 1.25,
             interrupt_previous_tts: true,
             overlay: OverlayConfig::default(),
         }

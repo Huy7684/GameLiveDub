@@ -119,7 +119,7 @@ impl PipelineManager {
 
             while !stop_flag.load(Ordering::Relaxed) {
                 let cfg = cfg_lock.read().clone();
-                let interval = Duration::from_millis(cfg.ocr_interval_ms.clamp(150, 3000));
+                let interval = Duration::from_millis(cfg.ocr_interval_ms.clamp(100, 3000));
                 let cur_hwnd = target_hwnd_arc.load(Ordering::Relaxed);
 
                 if ocr_reset.swap(false, Ordering::Relaxed) {
@@ -167,28 +167,33 @@ impl PipelineManager {
                     match cap_res {
                         Ok(Ok((w, h, rgba))) => {
                             let luma = ocr::downsample_luma(&rgba, w, h);
-                            let changed = match &prev_luma {
-                                Some(prev) => ocr::mean_luma_diff(prev, &luma) >= cfg.ocr_diff_threshold,
-                                None => true,
+                            let diff = match &prev_luma {
+                                Some(prev) => ocr::mean_luma_diff(prev, &luma),
+                                None => 255.0,
                             };
 
-                            if changed {
-                                // Brief settle delay so fade-in subtitles reach full opacity before OCR
-                                tokio::time::sleep(Duration::from_millis(160)).await;
-                                if stop_flag.load(Ordering::Relaxed) {
-                                    break;
-                                }
-                                let settle_region = region.clone();
-                                let (w, h, rgba, luma) = match tokio::task::spawn_blocking(move || {
-                                    ocr::capture_region_rgba(&settle_region)
-                                })
-                                .await
-                                {
-                                    Ok(Ok((sw, sh, srgba))) => {
-                                        let sluma = ocr::downsample_luma(&srgba, sw, sh);
-                                        (sw, sh, srgba, sluma)
+                            if diff >= cfg.ocr_diff_threshold {
+                                // Only wait briefly (~85ms) when subtle diff suggests a fade-in;
+                                // crisp dialogue switches (diff >= 7.5) run with 0ms settle lag.
+                                let (w, h, rgba, luma) = if diff < 7.5 {
+                                    tokio::time::sleep(Duration::from_millis(85)).await;
+                                    if stop_flag.load(Ordering::Relaxed) {
+                                        break;
                                     }
-                                    _ => (w, h, rgba, luma),
+                                    let settle_region = region.clone();
+                                    match tokio::task::spawn_blocking(move || {
+                                        ocr::capture_region_rgba(&settle_region)
+                                    })
+                                    .await
+                                    {
+                                        Ok(Ok((sw, sh, srgba))) => {
+                                            let sluma = ocr::downsample_luma(&srgba, sw, sh);
+                                            (sw, sh, srgba, sluma)
+                                        }
+                                        _ => (w, h, rgba, luma),
+                                    }
+                                } else {
+                                    (w, h, rgba, luma)
                                 };
                                 prev_luma = Some(luma);
                                 let t0 = Instant::now();
@@ -336,9 +341,8 @@ async fn process_extracted_text(
                 }
             }
 
-            if let Err(err) = tts.speak(client, &translated, cfg).await {
-                let _ = app.emit("pipeline-error", format!("TTS error: {err}"));
-            }
+            // Fire TTS in the background so OCR resumes watching immediately with zero stall
+            tts.speak_detached(app.clone(), client.clone(), translated, cfg.clone());
         }
         Ok(_) => {}
         Err(err) => {
