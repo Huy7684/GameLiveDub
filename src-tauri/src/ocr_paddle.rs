@@ -73,7 +73,12 @@ mod imp {
             .det_threshold(0.24)
             .det_box_threshold(0.42)
             .rec_crop_mode(RecCropMode::AxisAligned)
-            .inference_threads(4)
+            .inference_threads(
+                std::thread::available_parallelism()
+                    .map(|n| n.get())
+                    .unwrap_or(4)
+                    .clamp(4, 8),
+            )
             .build()
             .map_err(|e| format!("PP-OCRv5 init error: {e}"))?;
 

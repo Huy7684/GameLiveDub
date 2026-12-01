@@ -468,8 +468,8 @@ impl PipelineManager {
                                 let mut cur_rgba = rgba;
                                 let mut cur_luma = luma;
                                 if !is_probe && row_diff < 22.0 && (diff < 12.0 || row_diff >= 8.5) {
-                                    for _ in 0..3 {
-                                        tokio::time::sleep(Duration::from_millis(45)).await;
+                                    for _ in 0..2 {
+                                        tokio::time::sleep(Duration::from_millis(30)).await;
                                         if stop_flag.load(Ordering::Relaxed) {
                                             break;
                                         }
