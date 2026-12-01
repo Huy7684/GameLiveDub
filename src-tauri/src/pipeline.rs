@@ -244,16 +244,15 @@ impl PipelineManager {
                             };
 
                             if diff >= cfg.ocr_diff_threshold || row_diff >= 6.5 {
-                                // Wait-for-Stability (inspired by LunaTranslator & RSTGameTranslation):
-                                // If text just started typing/fading, sample every 55ms (up to ~275ms) until
-                                // consecutive frames settle so long sentences finish rendering before OCR runs.
+                                // Fast Wait-for-Stability: skip delay on abrupt text pops (row_diff >= 22);
+                                // otherwise check 45ms x up to 3 steps and exit as soon as text rows stop mutating.
                                 let mut cur_w = w;
                                 let mut cur_h = h;
                                 let mut cur_rgba = rgba;
                                 let mut cur_luma = luma;
-                                if diff < 12.0 || row_diff >= 6.5 {
-                                    for _ in 0..5 {
-                                        tokio::time::sleep(Duration::from_millis(55)).await;
+                                if row_diff < 22.0 && (diff < 12.0 || row_diff >= 6.5) {
+                                    for _ in 0..3 {
+                                        tokio::time::sleep(Duration::from_millis(45)).await;
                                         if stop_flag.load(Ordering::Relaxed) {
                                             break;
                                         }
@@ -273,7 +272,7 @@ impl PipelineManager {
                                         cur_h = sh;
                                         cur_rgba = srgba;
                                         cur_luma = sluma;
-                                        if s_diff < 0.75 && s_row < 2.6 {
+                                        if s_row < 5.5 && s_diff < 3.5 {
                                             break;
                                         }
                                     }

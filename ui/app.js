@@ -250,7 +250,7 @@ async function persistConfig() {
   currentConfig.auto_subtitle_mode = document.getElementById("auto_subtitle_mode").checked;
   currentConfig.smart_subtitle_filter = document.getElementById("smart_subtitle_filter").checked;
   currentConfig.only_when_game_focused = document.getElementById("only_when_game_focused").checked;
-  currentConfig.ocr_interval_ms = Number(document.getElementById("ocr_interval_ms").value) || 200;
+  currentConfig.ocr_interval_ms = Number(document.getElementById("ocr_interval_ms").value) || 140;
 
   currentConfig.vad_energy_threshold = Number(document.getElementById("vad_energy_threshold").value) || 0.015;
   currentConfig.vad_silence_ms = Number(document.getElementById("vad_silence_ms").value) || 350;

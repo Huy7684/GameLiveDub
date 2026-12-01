@@ -126,7 +126,7 @@ impl Default for AppConfig {
             target_lang: "vi".into(),
             capture_mode: "screen_ocr".into(),
             ocr_engine: "paddle_ocr".into(),
-            ocr_interval_ms: 200,
+            ocr_interval_ms: 140,
             ocr_diff_threshold: 2.8,
             ocr_region: OcrRegion::default(),
             auto_subtitle_mode: true,
