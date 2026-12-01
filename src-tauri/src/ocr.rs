@@ -126,7 +126,7 @@ fn create_win_ocr_engine(source_lang: &str) -> Result<windows::Media::Ocr::OcrEn
     }
 
     if let Ok(langs) = OcrEngine::AvailableRecognizerLanguages() {
-        if let Ok(first) = langs.GetAt(0) {
+        for first in &langs {
             if let Ok(eng) = OcrEngine::TryCreateFromLanguage(&first) {
                 return Ok(eng);
             }
