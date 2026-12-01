@@ -6,10 +6,12 @@ mod stt;
 mod text_filter;
 mod translator;
 mod tts;
+mod window_focus;
 
 use audio::AudioDeviceInfo;
 use config::{config_file_path, AppConfig, OcrRegion};
 use pipeline::{PipelineManager, SubtitleEvent};
+use serde::Serialize;
 use std::sync::Arc;
 use tauri::menu::{Menu, MenuItem};
 use tauri::tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent};
@@ -18,6 +20,16 @@ use tauri_plugin_global_shortcut::{GlobalShortcutExt, Shortcut, ShortcutState};
 
 struct AppState {
     pipeline: Arc<PipelineManager>,
+    pending_target_app: parking_lot::Mutex<Option<window_focus::ForegroundApp>>,
+}
+
+#[derive(Debug, Clone, Serialize)]
+struct AutoDetectResult {
+    exe_name: String,
+    title: String,
+    rect: OcrRegion,
+    detected_live: bool,
+    sample_text: String,
 }
 
 fn sync_overlay_window(app: &AppHandle, cfg: &AppConfig) {
@@ -25,7 +37,7 @@ fn sync_overlay_window(app: &AppHandle, cfg: &AppConfig) {
         let _ = ov.set_content_protected(true);
         let _ = ov.set_ignore_cursor_events(cfg.overlay.locked);
         let _ = ov.set_position(PhysicalPosition::new(cfg.overlay.x, cfg.overlay.y));
-        let _ = ov.set_size(PhysicalSize::new(cfg.overlay.width.clamp(380, 2200), 165));
+        let _ = ov.set_size(PhysicalSize::new(cfg.overlay.width.clamp(380, 2200), 195));
         if cfg.overlay.enabled && !cfg.overlay.locked {
             let _ = ov.show();
         } else if !cfg.overlay.enabled {
@@ -107,6 +119,10 @@ fn open_region_selector(app: AppHandle) {
 }
 
 fn do_open_region_selector(app: &AppHandle) {
+    if let Some(state) = app.try_state::<AppState>() {
+        let preferred = state.pipeline.cfg.read().target_process.clone();
+        *state.pending_target_app.lock() = window_focus::detect_target_window(&preferred);
+    }
     if let Some(sel) = app.get_webview_window("selector") {
         let _ = sel.show();
         let _ = sel.set_focus();
@@ -120,15 +136,115 @@ fn set_ocr_region(app: AppHandle, state: State<'_, AppState>, region: OcrRegion)
     }
     let mut cfg = state.pipeline.cfg.write().clone();
     cfg.ocr_region = region.clone();
+    cfg.auto_subtitle_mode = false;
+    let bound_target = if cfg.target_process.trim().is_empty() {
+        state
+            .pending_target_app
+            .lock()
+            .take()
+            .map(|fg| fg.exe_name)
+    } else {
+        let _ = state.pending_target_app.lock().take();
+        None
+    };
+    if let Some(ref exe) = bound_target {
+        cfg.target_process = exe.clone();
+    }
     cfg.save_to(&config_file_path())?;
     *state.pipeline.cfg.write() = cfg;
     state.pipeline.reset_ocr_diff();
     let _ = app.emit("region-updated", region);
+    if let Some(exe) = bound_target {
+        let _ = app.emit("target-process-updated", exe);
+    }
 
     // Auto-start translation immediately after selecting OCR region so user doesn't have to press F8 again
     if !state.pipeline.is_running() {
         state.pipeline.start(app);
     }
+    Ok(())
+}
+
+#[tauri::command]
+fn list_game_windows() -> Vec<window_focus::ForegroundApp> {
+    window_focus::list_open_windows()
+}
+
+#[tauri::command]
+async fn auto_detect_subtitle_region(
+    app: AppHandle,
+    state: State<'_, AppState>,
+) -> Result<AutoDetectResult, String> {
+    let mut cfg = state.pipeline.cfg.write().clone();
+    let target = window_focus::detect_target_window(&cfg.target_process).ok_or_else(|| {
+        "Không tìm thấy cửa sổ game đang mở. Hãy mở game trước rồi thử lại.".to_string()
+    })?;
+
+    let broad_band = window_focus::broad_subtitle_scan_band(&target.rect);
+    let fallback_band = window_focus::standard_subtitle_band(&target.rect);
+    let lang = cfg.source_lang.clone();
+
+    let scan_band_clone = broad_band.clone();
+    let probe = tokio::task::spawn_blocking(move || -> Option<(OcrRegion, String)> {
+        let (w, h, rgba) = ocr::capture_region_rgba(&scan_band_clone).ok()?;
+        let lines = ocr::windows_ocr_lines(rgba, w, h, lang).ok()?;
+        ocr::auto_fit_subtitle_region(&scan_band_clone, &lines)
+    })
+    .await
+    .ok()
+    .flatten();
+
+    let (final_band, detected_live, sample_text) = match probe {
+        Some((fitted, sample)) => (fitted, true, sample),
+        None => (fallback_band, false, String::new()),
+    };
+
+    cfg.ocr_region = final_band.clone();
+    cfg.auto_subtitle_mode = true;
+    cfg.smart_subtitle_filter = true;
+    cfg.target_process = target.exe_name.clone();
+    cfg.save_to(&config_file_path())?;
+    *state.pipeline.cfg.write() = cfg;
+    state.pipeline.reset_ocr_diff();
+
+    let _ = app.emit("region-updated", &final_band);
+    let _ = app.emit("target-process-updated", &target.exe_name);
+
+    if !state.pipeline.is_running() {
+        state.pipeline.start(app);
+    }
+
+    Ok(AutoDetectResult {
+        exe_name: target.exe_name,
+        title: target.title,
+        rect: final_band,
+        detected_live,
+        sample_text,
+    })
+}
+
+#[tauri::command]
+fn reset_overlay_position(app: AppHandle, state: State<'_, AppState>) -> Result<(), String> {
+    let mut cfg = state.pipeline.cfg.write().clone();
+    let (x, y) = if let Some(mon) = app
+        .get_webview_window("main")
+        .and_then(|w| w.current_monitor().ok().flatten())
+    {
+        let size = mon.size();
+        let pos = mon.position();
+        let ov_w = cfg.overlay.width.clamp(380, 2200) as i32;
+        (
+            pos.x + (size.width as i32 - ov_w) / 2,
+            pos.y + size.height as i32 - 220,
+        )
+    } else {
+        (260, 760)
+    };
+    cfg.overlay.x = x;
+    cfg.overlay.y = y;
+    cfg.save_to(&config_file_path())?;
+    *state.pipeline.cfg.write() = cfg.clone();
+    sync_overlay_window(&app, &cfg);
     Ok(())
 }
 
@@ -265,6 +381,7 @@ pub fn run() {
         .plugin(tauri_plugin_global_shortcut::Builder::new().build())
         .manage(AppState {
             pipeline: pipeline.clone(),
+            pending_target_app: parking_lot::Mutex::new(None),
         })
         .setup(move |app| {
             let handle = app.handle().clone();
@@ -355,7 +472,10 @@ pub fn run() {
             open_region_selector,
             set_ocr_region,
             cancel_region_selector,
+            list_game_windows,
+            auto_detect_subtitle_region,
             overlay_moved,
+            reset_overlay_position,
             preview_overlay,
             test_voice_and_overlay,
             check_latest_release,

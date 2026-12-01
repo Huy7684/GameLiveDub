@@ -68,6 +68,10 @@ pub struct AppConfig {
     pub ocr_interval_ms: u64,
     pub ocr_diff_threshold: f32,
     pub ocr_region: OcrRegion,
+    pub auto_subtitle_mode: bool,    // auto-locate & track game sub area without manual cropping
+    pub smart_subtitle_filter: bool, // filter out corner HUD / watermarks via OCR word geometry
+    pub target_process: String,      // empty = any window
+    pub only_when_game_focused: bool,
 
     // Audio Loopback & STT
     pub audio_device_name: String, // empty = default output loopback
@@ -108,6 +112,10 @@ impl Default for AppConfig {
             ocr_interval_ms: 400,
             ocr_diff_threshold: 2.8,
             ocr_region: OcrRegion::default(),
+            auto_subtitle_mode: true,
+            smart_subtitle_filter: true,
+            target_process: String::new(),
+            only_when_game_focused: true,
             audio_device_name: String::new(),
             stt_engine: "groq_whisper".into(),
             vad_energy_threshold: 0.015,

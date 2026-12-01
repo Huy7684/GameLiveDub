@@ -17,32 +17,49 @@
     .backdrop-idle {
       position: fixed;
       inset: 0;
-      background: rgba(0, 0, 0, 0.28);
+      background: rgba(6, 8, 16, 0.34);
+      pointer-events: none;
+    }
+    .guide-band {
+      position: fixed;
+      left: 11%;
+      width: 78%;
+      top: 71%;
+      height: 24%;
+      border: 1.5px dashed rgba(34, 211, 238, 0.52);
+      border-radius: 12px;
+      background: rgba(34, 211, 238, 0.05);
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      color: rgba(165, 243, 252, 0.82);
+      font-size: 12.5px;
+      font-weight: 500;
       pointer-events: none;
     }
     .hint {
       position: fixed;
-      top: 20px;
+      top: 22px;
       left: 50%;
       transform: translateX(-50%);
-      padding: 9px 18px;
+      padding: 10px 20px;
       border-radius: 999px;
-      background: rgba(20, 18, 30, 0.85);
-      backdrop-filter: blur(18px);
+      background: rgba(14, 17, 28, 0.9);
       border: 1px solid rgba(255, 255, 255, 0.22);
       color: #ffffff;
       font-size: 12.5px;
       font-weight: 500;
-      box-shadow: 0 8px 24px rgba(0, 0, 0, 0.4);
+      box-shadow: 0 10px 28px rgba(0, 0, 0, 0.45);
       pointer-events: none;
+      white-space: nowrap;
     }
     #box {
       position: fixed;
       display: none;
-      border: 1.5px solid #f472b6;
+      border: 2px solid #22d3ee;
       background: transparent;
-      border-radius: 6px;
-      box-shadow: 0 0 0 9999px rgba(0, 0, 0, 0.48), inset 0 0 0 1px rgba(255, 255, 255, 0.45);
+      border-radius: 8px;
+      box-shadow: 0 0 0 9999px rgba(4, 6, 12, 0.52), inset 0 0 0 1px rgba(255, 255, 255, 0.5);
       pointer-events: none;
     }
     #dim {
@@ -50,17 +67,19 @@
       display: none;
       padding: 4px 10px;
       border-radius: 8px;
-      background: rgba(18, 16, 26, 0.88);
-      border: 1px solid rgba(255, 255, 255, 0.22);
-      color: #ffffff;
+      background: rgba(14, 17, 28, 0.92);
+      border: 1px solid rgba(34, 211, 238, 0.4);
+      color: #cffafe;
       font-size: 11.5px;
       font-weight: 600;
       pointer-events: none;
+      white-space: nowrap;
     }
   </style>
 </head>
 <body>
   <div class="backdrop-idle" id="idle-bg"></div>
+  <div class="guide-band" id="guide-band">Vùng phụ đề thường nằm ở dải này • Kéo chuột quanh dòng sub hoặc bấm Tự nhận Sub trên app</div>
   <div class="hint">Kéo chuột khoanh vùng phụ đề game • Nhả chuột để lưu &amp; tự chạy • ESC / Chuột phải để hủy</div>
   <div id="box"></div>
   <div id="dim"></div>
@@ -68,6 +87,7 @@
   <script>
     const { invoke } = window.__TAURI__.core;
     const idleBg = document.getElementById("idle-bg");
+    const guideBand = document.getElementById("guide-band");
     const box = document.getElementById("box");
     const dim = document.getElementById("dim");
     let sx = 0, sy = 0, drawing = false;
@@ -82,6 +102,7 @@
       sx = e.clientX;
       sy = e.clientY;
       idleBg.style.display = "none";
+      guideBand.style.display = "none";
       box.style.display = "block";
       dim.style.display = "block";
       box.style.left = `${sx}px`;
@@ -101,8 +122,11 @@
       box.style.top = `${y}px`;
       box.style.width = `${w}px`;
       box.style.height = `${h}px`;
-      dim.style.left = `${x}px`;
-      dim.style.top = `${Math.max(8, y - 30)}px`;
+
+      const clampedX = Math.max(8, Math.min(window.innerWidth - 130, x));
+      const dimY = y > 36 ? y - 30 : Math.min(window.innerHeight - 32, y + h + 8);
+      dim.style.left = `${clampedX}px`;
+      dim.style.top = `${dimY}px`;
       dim.textContent = `${Math.round(w * scale)} × ${Math.round(h * scale)} px`;
     });
 
@@ -112,6 +136,7 @@
       box.style.display = "none";
       dim.style.display = "none";
       idleBg.style.display = "block";
+      guideBand.style.display = "flex";
 
       const x = Math.min(sx, e.clientX);
       const y = Math.min(sy, e.clientY);

@@ -87,12 +87,127 @@ pub fn mean_luma_diff(a: &[u8], b: &[u8]) -> f32 {
     sum as f32 / a.len() as f32
 }
 
+#[derive(Debug, Clone)]
+pub struct OcrLineBox {
+    pub text: String,
+    pub x: f32,
+    pub y: f32,
+    pub width: f32,
+    pub height: f32,
+}
+
+pub fn select_subtitle_lines(
+    lines: &[OcrLineBox],
+    img_w: f32,
+    img_h: f32,
+    spatial_filter: bool,
+) -> Vec<&OcrLineBox> {
+    let mut kept = Vec::new();
+    for line in lines {
+        let trimmed = line.text.trim();
+        if trimmed.is_empty() {
+            continue;
+        }
+        if trimmed.chars().count() == 1 && !trimmed.chars().all(|c| c.is_alphanumeric()) {
+            continue;
+        }
+        if line.height > 0.0 && line.height < 11.0 {
+            continue;
+        }
+
+        if spatial_filter && img_w >= 850.0 && img_h >= 120.0 && line.width > 0.0 {
+            let left_norm = line.x / img_w;
+            let right_norm = (line.x + line.width) / img_w;
+            let cx = (line.x + line.width * 0.5) / img_w;
+            let cy = (line.y + line.height * 0.5) / img_h;
+            let is_narrow = line.width < img_w * 0.28;
+
+            // Drop corner watermarks (e.g. YouTube channel marks bottom-right or FPS stats top corners)
+            if is_narrow && ((left_norm > 0.72 && cy > 0.76) || (cy < 0.16 && (right_norm < 0.26 || left_norm > 0.74))) {
+                continue;
+            }
+            // Drop side-margin HUD button hints when outside center subtitle column
+            if line.width < img_w * 0.24 && (right_norm < 0.24 || left_norm > 0.76) && (cx < 0.18 || cx > 0.82) {
+                continue;
+            }
+        }
+        kept.push(line);
+    }
+    kept
+}
+
+/// Fits a subtitle capture region tightly around detected subtitle lines inside `scan_region`.
+pub fn auto_fit_subtitle_region(
+    scan_region: &OcrRegion,
+    lines: &[OcrLineBox],
+) -> Option<(OcrRegion, String)> {
+    let kept = select_subtitle_lines(
+        lines,
+        scan_region.width as f32,
+        scan_region.height as f32,
+        true,
+    );
+    if kept.is_empty() {
+        return None;
+    }
+
+    let min_y = kept
+        .iter()
+        .map(|l| l.y)
+        .fold(f32::INFINITY, f32::min)
+        .max(0.0);
+    let max_y = kept
+        .iter()
+        .map(|l| l.y + l.height)
+        .fold(0.0f32, f32::max);
+    let min_x = kept
+        .iter()
+        .map(|l| l.x)
+        .fold(f32::INFINITY, f32::min)
+        .max(0.0);
+    let max_x = kept
+        .iter()
+        .map(|l| l.x + l.width)
+        .fold(0.0f32, f32::max);
+
+    let pad_top = 42.0f32;
+    let pad_bottom = 56.0f32;
+    let rel_top = (min_y - pad_top).max(0.0) as u32;
+    let rel_bottom = (max_y + pad_bottom).min(scan_region.height as f32) as u32;
+    let height = rel_bottom.saturating_sub(rel_top).max(110).min(scan_region.height);
+
+    let detected_w = (max_x - min_x).max(200.0);
+    let target_w = ((detected_w + 320.0).max(scan_region.width as f32 * 0.86))
+        .min(scan_region.width as f32) as u32;
+    let rel_left = ((scan_region.width.saturating_sub(target_w)) / 2)
+        .min(scan_region.width.saturating_sub(target_w));
+
+    let sample = kept
+        .iter()
+        .map(|l| l.text.trim())
+        .collect::<Vec<_>>()
+        .join(" ")
+        .split_whitespace()
+        .collect::<Vec<_>>()
+        .join(" ");
+
+    Some((
+        OcrRegion {
+            left: scan_region.left + rel_left as i32,
+            top: scan_region.top + rel_top as i32,
+            width: target_w,
+            height,
+        },
+        sample,
+    ))
+}
+
 struct OcrJob {
     rgba: Vec<u8>,
     width: u32,
     height: u32,
     source_lang: String,
-    reply: mpsc::Sender<Result<String, String>>,
+    reply: mpsc::Sender<Result<Vec<OcrLineBox>, String>>,
 }
 
 #[cfg(windows)]
@@ -110,7 +225,7 @@ fn get_ocr_worker() -> &'static mpsc::Sender<OcrJob> {
                     let _ = RoInitialize(RO_INIT_MULTITHREADED);
                 }
                 while let Ok(job) = rx.recv() {
-                    let res = windows_ocr_rgba_on_mta(
+                    let res = windows_ocr_lines_on_mta(
                         &job.rgba,
                         job.width,
                         job.height,
@@ -242,12 +357,12 @@ fn bitmap_via_png_decoder(
 }
 
 #[cfg(windows)]
-fn windows_ocr_rgba_on_mta(
+fn windows_ocr_lines_on_mta(
     rgba: &[u8],
     width: u32,
     height: u32,
     source_lang: &str,
-) -> Result<String, String> {
+) -> Result<Vec<OcrLineBox>, String> {
     // Convert RGBA8 -> BGRA8 for Windows Imaging
     let mut bgra = Vec::with_capacity(rgba.len());
     for px in rgba.chunks_exact(4) {
@@ -270,20 +385,69 @@ fn windows_ocr_rgba_on_mta(
         .get()
         .map_err(|e| format!("RecognizeAsync.get failed: {e}"))?;
 
+    if let Ok(lines) = res.Lines() {
+        let mut out = Vec::new();
+        for line in &lines {
+            let text = line
+                .Text()
+                .map_err(|e| format!("OcrLine::Text failed: {e}"))?
+                .to_string_lossy();
+            let mut min_x = f32::INFINITY;
+            let mut min_y = f32::INFINITY;
+            let mut max_r = 0.0f32;
+            let mut max_b = 0.0f32;
+            let mut saw_word = false;
+            if let Ok(words) = line.Words() {
+                for word in &words {
+                    if let Ok(rect) = word.BoundingRect() {
+                        saw_word = true;
+                        min_x = min_x.min(rect.X);
+                        min_y = min_y.min(rect.Y);
+                        max_r = max_r.max(rect.X + rect.Width);
+                        max_b = max_b.max(rect.Y + rect.Height);
+                    }
+                }
+            }
+            let (x, y, w, h) = if saw_word {
+                (min_x, min_y, (max_r - min_x).max(0.0), (max_b - min_y).max(0.0))
+            } else {
+                (0.0, 0.0, width as f32, 24.0)
+            };
+            out.push(OcrLineBox {
+                text,
+                x,
+                y,
+                width: w,
+                height: h,
+            });
+        }
+        return Ok(out);
+    }
+
     let text = res
         .Text()
         .map_err(|e| format!("OcrResult::Text failed: {e}"))?
         .to_string_lossy();
-    Ok(text.split_whitespace().collect::<Vec<_>>().join(" "))
+    if text.trim().is_empty() {
+        Ok(Vec::new())
+    } else {
+        Ok(vec![OcrLineBox {
+            text,
+            x: 0.0,
+            y: 0.0,
+            width: width as f32,
+            height: 24.0,
+        }])
+    }
 }
 
 #[cfg(windows)]
-pub fn windows_ocr_rgba(
+pub fn windows_ocr_lines(
     rgba: Vec<u8>,
     width: u32,
     height: u32,
     source_lang: String,
-) -> Result<String, String> {
+) -> Result<Vec<OcrLineBox>, String> {
     let (reply_tx, reply_rx) = mpsc::channel();
     get_ocr_worker()
         .send(OcrJob {
@@ -300,13 +464,32 @@ pub fn windows_ocr_rgba(
 }
 
 #[cfg(not(windows))]
-pub fn windows_ocr_rgba(
+pub fn windows_ocr_lines(
     _rgba: Vec<u8>,
     _width: u32,
     _height: u32,
     _source_lang: String,
-) -> Result<String, String> {
+) -> Result<Vec<OcrLineBox>, String> {
     Err("Windows OCR is only supported on Windows".into())
+}
+
+pub fn windows_ocr_rgba(
+    rgba: Vec<u8>,
+    width: u32,
+    height: u32,
+    source_lang: String,
+    spatial_filter: bool,
+) -> Result<String, String> {
+    let lines = windows_ocr_lines(rgba, width, height, source_lang)?;
+    let kept = select_subtitle_lines(&lines, width as f32, height as f32, spatial_filter);
+    Ok(kept
+        .into_iter()
+        .map(|l| l.text.trim())
+        .collect::<Vec<_>>()
+        .join(" ")
+        .split_whitespace()
+        .collect::<Vec<_>>()
+        .join(" "))
 }
 
 fn encode_png_b64(rgba: &[u8], width: u32, height: u32) -> Result<String, String> {
@@ -330,9 +513,12 @@ pub async fn run_ocr(
         "openai_vision" => ocr_openai_vision(client, &rgba, width, height, cfg).await,
         _ => {
             let lang = cfg.source_lang.clone();
-            tokio::task::spawn_blocking(move || windows_ocr_rgba(rgba, width, height, lang))
-                .await
-                .map_err(|e| format!("OCR join error: {e}"))?
+            let spatial = cfg.smart_subtitle_filter;
+            tokio::task::spawn_blocking(move || {
+                windows_ocr_rgba(rgba, width, height, lang, spatial)
+            })
+            .await
+            .map_err(|e| format!("OCR join error: {e}"))?
         }
     }
 }
@@ -447,4 +633,60 @@ async fn ocr_openai_vision(
         .unwrap_or("")
         .trim()
         .to_string())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn spatial_filter_keeps_subtitles_and_drops_hud_watermarks() {
+        let lines = vec![
+            OcrLineBox {
+                text: "Walk: L".into(),
+                x: 24.0,
+                y: 80.0,
+                width: 110.0,
+                height: 22.0,
+            },
+            OcrLineBox {
+                text: "And people who get lost in the woods are called to the village...".into(),
+                x: 260.0,
+                y: 260.0,
+                width: 900.0,
+                height: 26.0,
+            },
+            OcrLineBox {
+                text: "MKIceAndFire".into(),
+                x: 1180.0,
+                y: 340.0,
+                width: 190.0,
+                height: 22.0,
+            },
+        ];
+        let kept = select_subtitle_lines(&lines, 1440.0, 400.0, true);
+        assert_eq!(kept.len(), 1);
+        assert!(kept[0].text.contains("woods"));
+    }
+
+    #[test]
+    fn auto_fit_locks_tight_vertical_band() {
+        let scan = OcrRegion {
+            left: 100,
+            top: 600,
+            width: 1440,
+            height: 400,
+        };
+        let lines = vec![OcrLineBox {
+            text: "Wait, don't leave me behind!".into(),
+            x: 420.0,
+            y: 240.0,
+            width: 600.0,
+            height: 28.0,
+        }];
+        let (fitted, sample) = auto_fit_subtitle_region(&scan, &lines).unwrap();
+        assert!(fitted.height < scan.height);
+        assert!(fitted.top > scan.top);
+        assert!(sample.contains("Wait"));
+    }
 }

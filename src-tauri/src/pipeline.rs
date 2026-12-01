@@ -104,18 +104,63 @@ impl PipelineManager {
 
         tauri::async_runtime::spawn(async move {
             let mut prev_luma: Option<Vec<u8>> = None;
+            let mut auto_refined = false;
+            let mut was_focus_paused = false;
 
             while !stop_flag.load(Ordering::Relaxed) {
-                let cfg = cfg_lock.read().clone();
+                let mut cfg = cfg_lock.read().clone();
                 let interval = Duration::from_millis(cfg.ocr_interval_ms.clamp(150, 3000));
 
                 if ocr_reset.swap(false, Ordering::Relaxed) {
                     prev_luma = None;
+                    auto_refined = false;
                 }
 
-                if cfg.ocr_region.is_valid() {
-                    let region = cfg.ocr_region.clone();
-                    let cap_res = tokio::task::spawn_blocking(move || ocr::capture_region_rgba(&region)).await;
+                let target_locked = !cfg.target_process.trim().is_empty();
+                if cfg.only_when_game_focused
+                    && target_locked
+                    && !crate::window_focus::is_target_focused(&cfg.target_process)
+                {
+                    if !was_focus_paused {
+                        was_focus_paused = true;
+                        let _ = app.emit("focus-paused", true);
+                    }
+                    tokio::time::sleep(interval).await;
+                    continue;
+                } else if was_focus_paused {
+                    was_focus_paused = false;
+                    let _ = app.emit("focus-paused", false);
+                }
+
+                // In Auto Subtitle Mode, always keep a valid broad subtitle scan band even without manual selection
+                let active_region = if cfg.ocr_region.is_valid() {
+                    Some(cfg.ocr_region.clone())
+                } else if cfg.auto_subtitle_mode {
+                    crate::window_focus::detect_target_window(&cfg.target_process).map(|win| {
+                        let band = crate::window_focus::broad_subtitle_scan_band(&win.rect);
+                        if cfg.target_process.trim().is_empty() {
+                            let mut wcfg = cfg_lock.write();
+                            wcfg.target_process = win.exe_name.clone();
+                            wcfg.ocr_region = band.clone();
+                            let _ = wcfg.save_to(&crate::config::config_file_path());
+                            cfg = wcfg.clone();
+                            let _ = app.emit("target-process-updated", &win.exe_name);
+                        } else {
+                            let mut wcfg = cfg_lock.write();
+                            wcfg.ocr_region = band.clone();
+                            let _ = wcfg.save_to(&crate::config::config_file_path());
+                            cfg = wcfg.clone();
+                        }
+                        let _ = app.emit("region-updated", &band);
+                        band
+                    })
+                } else {
+                    None
+                };
+
+                if let Some(region) = active_region {
+                    let cap_region = region.clone();
+                    let cap_res = tokio::task::spawn_blocking(move || ocr::capture_region_rgba(&cap_region)).await;
 
                     match cap_res {
                         Ok(Ok((w, h, rgba))) => {
@@ -126,9 +171,77 @@ impl PipelineManager {
                             };
 
                             if changed {
+                                // Brief settle delay so fade-in subtitles finish appearing before OCR
+                                tokio::time::sleep(Duration::from_millis(160)).await;
+                                if stop_flag.load(Ordering::Relaxed) {
+                                    break;
+                                }
+                                let settle_region = region.clone();
+                                let (w, h, rgba, luma) = match tokio::task::spawn_blocking(move || {
+                                    ocr::capture_region_rgba(&settle_region)
+                                })
+                                .await
+                                {
+                                    Ok(Ok((sw, sh, srgba))) => {
+                                        let sluma = ocr::downsample_luma(&srgba, sw, sh);
+                                        (sw, sh, srgba, sluma)
+                                    }
+                                    _ => (w, h, rgba, luma),
+                                };
                                 prev_luma = Some(luma);
                                 let t0 = Instant::now();
-                                match ocr::run_ocr(&client, rgba, w, h, &cfg).await {
+
+                                // If auto_subtitle_mode hasn't tightened onto the actual subtitle Y-band yet,
+                                // recognize lines with bounding rects and auto-calibrate cleanly in one pass.
+                                let ocr_res = if cfg.auto_subtitle_mode
+                                    && !auto_refined
+                                    && cfg.ocr_engine == "windows_ocr"
+                                {
+                                    let lang = cfg.source_lang.clone();
+                                    let spatial = cfg.smart_subtitle_filter;
+                                    let reg_clone = region.clone();
+                                    match tokio::task::spawn_blocking(move || {
+                                        ocr::windows_ocr_lines(rgba, w, h, lang)
+                                    })
+                                    .await
+                                    {
+                                        Ok(Ok(lines)) => {
+                                            let kept = ocr::select_subtitle_lines(
+                                                &lines,
+                                                w as f32,
+                                                h as f32,
+                                                spatial,
+                                            );
+                                            let text = kept
+                                                .iter()
+                                                .map(|l| l.text.trim())
+                                                .collect::<Vec<_>>()
+                                                .join(" ")
+                                                .split_whitespace()
+                                                .collect::<Vec<_>>()
+                                                .join(" ");
+                                            if !text.is_empty() {
+                                                if let Some((fitted, _)) =
+                                                    ocr::auto_fit_subtitle_region(&reg_clone, &lines)
+                                                {
+                                                    auto_refined = true;
+                                                    let mut wcfg = cfg_lock.write();
+                                                    wcfg.ocr_region = fitted.clone();
+                                                    let _ = wcfg.save_to(&crate::config::config_file_path());
+                                                    prev_luma = None;
+                                                    let _ = app.emit("region-updated", &fitted);
+                                                }
+                                            }
+                                            Ok(text)
+                                        }
+                                        Ok(Err(e)) => Err(e),
+                                        Err(e) => Err(format!("OCR join error: {e}")),
+                                    }
+                                } else {
+                                    ocr::run_ocr(&client, rgba, w, h, &cfg).await
+                                };
+
+                                match ocr_res {
                                     Ok(raw_text) if !raw_text.trim().is_empty() => {
                                         process_extracted_text(
                                             &app,

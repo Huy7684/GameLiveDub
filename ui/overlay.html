@@ -16,52 +16,63 @@
     .wrap {
       width: 100%;
       height: 100%;
-      padding: 8px;
+      padding: 10px 14px;
       display: flex;
       align-items: center;
       justify-content: center;
     }
     .capsule {
       width: 100%;
-      padding: 13px 22px;
+      max-height: 100%;
+      padding: 12px 22px;
       border-radius: 16px;
-      background: rgba(16, 15, 24, 0.72);
-      border: 1px solid rgba(255, 255, 255, 0.16);
-      box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.24), 0 10px 26px rgba(0, 0, 0, 0.42);
+      background: rgba(11, 14, 23, 0.78);
+      border: 1px solid rgba(255, 255, 255, 0.14);
+      box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.2), 0 10px 28px rgba(0, 0, 0, 0.5);
       text-align: center;
-      transition: transform 0.34s cubic-bezier(0.32, 1.35, 0.58, 1), opacity 0.24s ease, border-color 0.24s ease;
+      overflow: hidden;
+      transition: transform 0.28s cubic-bezier(0.28, 1.32, 0.54, 1), opacity 0.24s ease, border-color 0.24s ease;
     }
     .capsule.unlocked {
-      border-color: rgba(244, 114, 182, 0.55);
+      border-color: rgba(34, 211, 238, 0.52);
       cursor: grab;
     }
     .capsule.pop {
-      animation: pop-in 0.3s cubic-bezier(0.32, 1.35, 0.58, 1);
+      animation: pop-in 0.28s cubic-bezier(0.28, 1.32, 0.54, 1);
     }
     @keyframes pop-in {
-      from { opacity: 0.25; transform: scale(0.95) translateY(5px); }
+      from { opacity: 0.25; transform: scale(0.96) translateY(5px); }
       to { opacity: 1; transform: scale(1) translateY(0); }
     }
     .orig {
       color: #fbcfe8;
       font-size: 13px;
+      line-height: 1.3;
       margin-bottom: 4px;
-      text-shadow: 0 1px 4px rgba(0, 0, 0, 0.7);
+      text-shadow: 0 1px 4px rgba(0, 0, 0, 0.85);
+      overflow: hidden;
+      display: -webkit-box;
+      -webkit-line-clamp: 2;
+      -webkit-box-orient: vertical;
     }
     .trans {
       color: #ffffff;
       font-size: 18px;
       font-weight: 600;
-      line-height: 1.38;
-      text-shadow: 0 1px 6px rgba(0, 0, 0, 0.85);
+      line-height: 1.35;
+      text-shadow: 0 2px 8px rgba(0, 0, 0, 0.9);
+      overflow: hidden;
+      display: -webkit-box;
+      -webkit-line-clamp: 3;
+      -webkit-box-orient: vertical;
     }
   </style>
 </head>
 <body>
   <div class="wrap">
     <div class="capsule unlocked" id="capsule" data-tauri-drag-region>
-      <div class="orig" id="orig" data-tauri-drag-region></div>
-      <div class="trans" id="trans" data-tauri-drag-region>GameLiveDub Overlay — Kéo để đặt vị trí (F11 để khóa)</div>
+      <div class="orig" id="orig" data-tauri-drag-region style="display:none;"></div>
+      <div class="trans" id="trans" data-tauri-drag-region>Kéo khung này đến vị trí phụ đề • Bấm F11 để khóa</div>
     </div>
   </div>
   <script>
@@ -76,16 +87,18 @@
     let hideTimer = null;
     let locked = false;
     let showOrig = true;
+    let baseFont = 18;
 
     function applyCfg(cfg) {
       if (!cfg) return;
       locked = Boolean(cfg.locked);
       showOrig = Boolean(cfg.show_original);
+      baseFont = Number(cfg.font_size) || 18;
       capsule.classList.toggle("unlocked", !locked);
-      transEl.style.fontSize = `${cfg.font_size || 18}px`;
-      origEl.style.fontSize = `${Math.max(11, (cfg.font_size || 18) - 4)}px`;
-      const alpha = Math.max(0.28, Math.min(0.94, (cfg.bg_opacity || 175) / 255));
-      capsule.style.background = `rgba(16, 15, 24, ${alpha})`;
+      transEl.style.fontSize = `${baseFont}px`;
+      origEl.style.fontSize = `${Math.max(11, baseFont - 4)}px`;
+      const alpha = Math.max(0.28, Math.min(0.95, (cfg.bg_opacity || 175) / 255));
+      capsule.style.background = `rgba(11, 14, 23, ${alpha})`;
     }
 
     listen("overlay-config", (ev) => applyCfg(ev.payload));
@@ -97,8 +110,14 @@
     listen("subtitle", (ev) => {
       const s = ev.payload;
       origEl.textContent = showOrig ? (s.original_text || "") : "";
-      origEl.style.display = origEl.textContent ? "block" : "none";
-      transEl.textContent = s.translated_text || "";
+      origEl.style.display = origEl.textContent ? "-webkit-box" : "none";
+
+      const translated = s.translated_text || "";
+      // Slightly shrink font for very long dialogue lines so nothing ever clips vertically
+      const adjFont = translated.length > 120 ? Math.max(13, baseFont - 3) : baseFont;
+      transEl.style.fontSize = `${adjFont}px`;
+      transEl.textContent = translated;
+
       capsule.style.opacity = "1";
       capsule.classList.remove("pop");
       void capsule.offsetWidth;
@@ -110,7 +129,8 @@
           capsule.style.opacity = "0";
         } else {
           origEl.style.display = "none";
-          transEl.textContent = "GameLiveDub Overlay — Kéo để đặt vị trí (F11 để khóa)";
+          transEl.style.fontSize = `${baseFont}px`;
+          transEl.textContent = "Kéo khung này đến vị trí phụ đề • Bấm F11 để khóa";
         }
       }, 9000);
     });
