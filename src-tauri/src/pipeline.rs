@@ -48,7 +48,7 @@ impl PipelineManager {
             running: Arc::new(AtomicBool::new(false)),
             stop_flag: Arc::new(AtomicBool::new(true)),
             ocr_reset: Arc::new(AtomicBool::new(false)),
-            dedup: Arc::new(Mutex::new(RecentTextDeduplicator::new(0.86, 4.0, 14))),
+            dedup: Arc::new(Mutex::new(RecentTextDeduplicator::new(0.85, 12.0, 14))),
         }
     }
 

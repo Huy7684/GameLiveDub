@@ -33,6 +33,23 @@ pub fn apply_glossary(text: &str, pairs: &[(String, String)]) -> String {
     out
 }
 
+pub fn parse_clients5_json(val: &serde_json::Value) -> String {
+    let Some(arr) = val.as_array() else {
+        return String::new();
+    };
+    let mut out = String::new();
+    for item in arr {
+        if let Some(s) = item.as_str() {
+            out.push_str(s);
+        } else if let Some(pair) = item.as_array() {
+            if let Some(s) = pair.first().and_then(|v| v.as_str()) {
+                out.push_str(s);
+            }
+        }
+    }
+    out.trim().to_string()
+}
+
 pub struct TranslatorEngine {
     cache: Mutex<HashMap<(String, String, String, String), String>>,
     cache_order: Mutex<VecDeque<(String, String, String, String)>>,
@@ -91,7 +108,7 @@ impl TranslatorEngine {
             "openai" | "groq" => self.translate_openai_compat(client, text, cfg).await?,
             "ollama" => self.translate_ollama(client, text, cfg).await?,
             _ => {
-                let raw = self.translate_google_free(client, text, src, dst).await?;
+                let raw = self.translate_free_cascade(client, text, src, dst).await?;
                 let pairs = parse_glossary(&cfg.glossary);
                 if pairs.is_empty() {
                     raw
@@ -122,7 +139,60 @@ impl TranslatorEngine {
         Ok(cleaned)
     }
 
-    async fn translate_google_free(
+    async fn translate_free_cascade(
+        &self,
+        client: &Client,
+        text: &str,
+        src: &str,
+        dst: &str,
+    ) -> Result<String, String> {
+        if let Ok(res) = self.translate_google_clients5(client, text, src, dst).await {
+            if !res.is_empty() {
+                return Ok(res);
+            }
+        }
+        if let Ok(res) = self.translate_google_gtx(client, text, src, dst).await {
+            if !res.is_empty() {
+                return Ok(res);
+            }
+        }
+        self.translate_mymemory(client, text, src, dst).await
+    }
+
+    async fn translate_google_clients5(
+        &self,
+        client: &Client,
+        text: &str,
+        src: &str,
+        dst: &str,
+    ) -> Result<String, String> {
+        let resp = client
+            .get("https://clients5.google.com/translate_a/t")
+            .query(&[
+                ("client", "dict-chrome-ex"),
+                ("sl", src),
+                ("tl", dst),
+                ("q", text),
+            ])
+            .header("User-Agent", "Mozilla/5.0")
+            .send()
+            .await
+            .map_err(|e| format!("Google clients5 error: {e}"))?;
+
+        let status = resp.status();
+        let body = resp
+            .text()
+            .await
+            .map_err(|e| format!("Google clients5 read error: {e}"))?;
+        if !status.is_success() {
+            return Err(format!("Google clients5 HTTP {status}"));
+        }
+        let val: serde_json::Value =
+            serde_json::from_str(&body).map_err(|e| format!("Google clients5 JSON error: {e}"))?;
+        Ok(parse_clients5_json(&val))
+    }
+
+    async fn translate_google_gtx(
         &self,
         client: &Client,
         text: &str,
@@ -138,18 +208,21 @@ impl TranslatorEngine {
                 ("dt", "t"),
                 ("q", text),
             ])
+            .header("User-Agent", "Mozilla/5.0")
             .send()
             .await
-            .map_err(|e| format!("Google Translate request error: {e}"))?;
+            .map_err(|e| format!("Google gtx error: {e}"))?;
 
         let status = resp.status();
-        let val: serde_json::Value = resp
-            .json()
+        let body = resp
+            .text()
             .await
-            .map_err(|e| format!("Google Translate parse error: {e}"))?;
+            .map_err(|e| format!("Google gtx read error: {e}"))?;
         if !status.is_success() {
-            return Err(format!("Google Translate HTTP {status}"));
+            return Err(format!("Google gtx HTTP {status}"));
         }
+        let val: serde_json::Value =
+            serde_json::from_str(&body).map_err(|e| format!("Google gtx JSON error: {e}"))?;
         let mut out = String::new();
         if let Some(segs) = val[0].as_array() {
             for seg in segs {
@@ -159,6 +232,40 @@ impl TranslatorEngine {
             }
         }
         Ok(out)
+    }
+
+    async fn translate_mymemory(
+        &self,
+        client: &Client,
+        text: &str,
+        src: &str,
+        dst: &str,
+    ) -> Result<String, String> {
+        let src_lang = if src == "auto" { "en" } else { src };
+        let pair = format!("{src_lang}|{dst}");
+        let resp = client
+            .get("https://api.mymemory.translated.net/get")
+            .query(&[("q", text), ("langpair", pair.as_str())])
+            .header("User-Agent", "Mozilla/5.0")
+            .send()
+            .await
+            .map_err(|e| format!("MyMemory request error: {e}"))?;
+
+        let status = resp.status();
+        let body = resp
+            .text()
+            .await
+            .map_err(|e| format!("MyMemory read error: {e}"))?;
+        if !status.is_success() {
+            return Err(format!("Translation HTTP {status}"));
+        }
+        let val: serde_json::Value =
+            serde_json::from_str(&body).map_err(|e| format!("MyMemory JSON error: {e}"))?;
+        Ok(val["responseData"]["translatedText"]
+            .as_str()
+            .unwrap_or("")
+            .trim()
+            .to_string())
     }
 
     fn build_llm_prompt(&self, text: &str, cfg: &AppConfig) -> (String, String) {
@@ -233,13 +340,15 @@ impl TranslatorEngine {
             .await
             .map_err(|e| format!("Gemini Translate error: {e}"))?;
         let status = resp.status();
-        let val: serde_json::Value = resp
-            .json()
+        let body = resp
+            .text()
             .await
-            .map_err(|e| format!("Gemini parse error: {e}"))?;
+            .map_err(|e| format!("Gemini read error: {e}"))?;
         if !status.is_success() {
-            return Err(format!("Gemini HTTP {status}: {val}"));
+            return Err(format!("Gemini HTTP {status}: {body}"));
         }
+        let val: serde_json::Value =
+            serde_json::from_str(&body).map_err(|e| format!("Gemini parse error: {e}"))?;
         let out = val["candidates"][0]["content"]["parts"]
             .as_array()
             .map(|arr| {
@@ -296,13 +405,15 @@ impl TranslatorEngine {
             .await
             .map_err(|e| format!("LLM request error: {e}"))?;
         let status = resp.status();
-        let val: serde_json::Value = resp
-            .json()
+        let body = resp
+            .text()
             .await
-            .map_err(|e| format!("LLM parse error: {e}"))?;
+            .map_err(|e| format!("LLM read error: {e}"))?;
         if !status.is_success() {
-            return Err(format!("LLM HTTP {status}: {val}"));
+            return Err(format!("LLM HTTP {status}: {body}"));
         }
+        let val: serde_json::Value =
+            serde_json::from_str(&body).map_err(|e| format!("LLM parse error: {e}"))?;
         Ok(val["choices"][0]["message"]["content"]
             .as_str()
             .unwrap_or("")
@@ -341,13 +452,15 @@ impl TranslatorEngine {
             .await
             .map_err(|e| format!("Ollama error: {e}"))?;
         let status = resp.status();
-        let val: serde_json::Value = resp
-            .json()
+        let body = resp
+            .text()
             .await
-            .map_err(|e| format!("Ollama parse error: {e}"))?;
+            .map_err(|e| format!("Ollama read error: {e}"))?;
         if !status.is_success() {
-            return Err(format!("Ollama HTTP {status}: {val}"));
+            return Err(format!("Ollama HTTP {status}: {body}"));
         }
+        let val: serde_json::Value =
+            serde_json::from_str(&body).map_err(|e| format!("Ollama parse error: {e}"))?;
         Ok(val["message"]["content"]
             .as_str()
             .unwrap_or("")
@@ -366,5 +479,14 @@ mod tests {
         let out = apply_glossary("Rise, Tarnished, seek Grace.", &pairs);
         assert!(out.contains("Kẻ Bị Ruồng Bỏ"));
         assert!(out.contains("Ân Điển"));
+    }
+
+    #[test]
+    fn clients5_parses_both_shapes() {
+        let explicit = serde_json::json!(["Rời khỏi nhà."]);
+        assert_eq!(parse_clients5_json(&explicit), "Rời khỏi nhà.");
+
+        let auto_det = serde_json::json!([["Xin chào", "en"]]);
+        assert_eq!(parse_clients5_json(&auto_det), "Xin chào");
     }
 }
