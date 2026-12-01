@@ -1,4 +1,5 @@
 use serde::{Deserialize, Serialize};
+use std::collections::HashMap;
 use std::fs;
 use std::path::{Path, PathBuf};
 
@@ -56,6 +57,19 @@ impl Default for OverlayConfig {
     }
 }
 
+#[derive(Debug, Clone, Serialize, Deserialize, Default, PartialEq, Eq)]
+#[serde(default)]
+pub struct GameProfile {
+    pub source_lang: String,
+    pub target_lang: String,
+    pub capture_mode: String,
+    pub ocr_region: OcrRegion,
+    pub auto_subtitle_mode: bool,
+    pub smart_subtitle_filter: bool,
+    pub game_context: String,
+    pub glossary: String,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(default)]
 pub struct AppConfig {
@@ -100,6 +114,9 @@ pub struct AppConfig {
 
     // Overlay
     pub overlay: OverlayConfig,
+
+    // Per-game remembered settings keyed by lowercase exe_name
+    pub game_profiles: HashMap<String, GameProfile>,
 }
 
 impl Default for AppConfig {
@@ -136,6 +153,7 @@ impl Default for AppConfig {
             tts_speed: 1.25,
             interrupt_previous_tts: true,
             overlay: OverlayConfig::default(),
+            game_profiles: HashMap::new(),
         }
     }
 }
@@ -168,6 +186,53 @@ impl AppConfig {
         let json = serde_json::to_string_pretty(self).map_err(|e| e.to_string())?;
         fs::write(path, json).map_err(|e| e.to_string())
     }
+
+    pub fn save_active_profile(&mut self) {
+        let exe = self.target_process.trim().to_ascii_lowercase();
+        if exe.is_empty() {
+            return;
+        }
+        self.game_profiles.insert(
+            exe,
+            GameProfile {
+                source_lang: self.source_lang.clone(),
+                target_lang: self.target_lang.clone(),
+                capture_mode: self.capture_mode.clone(),
+                ocr_region: self.ocr_region.clone(),
+                auto_subtitle_mode: self.auto_subtitle_mode,
+                smart_subtitle_filter: self.smart_subtitle_filter,
+                game_context: self.game_context.clone(),
+                glossary: self.glossary.clone(),
+            },
+        );
+    }
+
+    pub fn apply_profile_for_process(&mut self, exe_name: &str) -> bool {
+        let key = exe_name.trim().to_ascii_lowercase();
+        if key.is_empty() {
+            return false;
+        }
+        let Some(p) = self.game_profiles.get(&key).cloned() else {
+            return false;
+        };
+        if !p.source_lang.is_empty() {
+            self.source_lang = p.source_lang;
+        }
+        if !p.target_lang.is_empty() {
+            self.target_lang = p.target_lang;
+        }
+        if !p.capture_mode.is_empty() {
+            self.capture_mode = p.capture_mode;
+        }
+        if p.ocr_region.is_valid() {
+            self.ocr_region = p.ocr_region;
+        }
+        self.auto_subtitle_mode = p.auto_subtitle_mode;
+        self.smart_subtitle_filter = p.smart_subtitle_filter;
+        self.game_context = p.game_context;
+        self.glossary = p.glossary;
+        true
+    }
 }
 
 #[cfg(test)]
@@ -191,5 +256,23 @@ mod tests {
         assert_eq!(loaded.source_lang, "ja");
         assert_eq!(loaded.ocr_region, cfg.ocr_region);
         let _ = fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn per_game_profile_saves_and_restores() {
+        let mut cfg = AppConfig::default();
+        cfg.target_process = "FatalFrame2.exe".into();
+        cfg.source_lang = "ja".into();
+        cfg.game_context = "Kinh di Nhat".into();
+        cfg.save_active_profile();
+
+        cfg.target_process = "GTA5.exe".into();
+        cfg.source_lang = "en".into();
+        cfg.game_context = "Hanh dong".into();
+        cfg.save_active_profile();
+
+        assert!(cfg.apply_profile_for_process("fatalframe2.exe"));
+        assert_eq!(cfg.source_lang, "ja");
+        assert_eq!(cfg.game_context, "Kinh di Nhat");
     }
 }

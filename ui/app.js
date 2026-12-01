@@ -177,7 +177,8 @@ async function chooseTargetWindow(hwnd, exeName, displayTitle) {
   appPickerLabel.textContent = displayTitle || "Chọn cửa sổ game hoặc trình duyệt...";
   try {
     const res = await invoke("select_target_app", { hwnd, exeName });
-    if (currentConfig) currentConfig.target_process = exeName;
+    currentConfig = await invoke("get_config");
+    applyConfigFieldsToUi(currentConfig);
     if (res) {
       if (res.detected_live) {
         setStatus(`Đã chọn ${res.title} • Thấy sub: "${res.sample_text.slice(0, 44)}"`, "ok");
@@ -249,10 +250,10 @@ async function persistConfig() {
   currentConfig.auto_subtitle_mode = document.getElementById("auto_subtitle_mode").checked;
   currentConfig.smart_subtitle_filter = document.getElementById("smart_subtitle_filter").checked;
   currentConfig.only_when_game_focused = document.getElementById("only_when_game_focused").checked;
-  currentConfig.ocr_interval_ms = Number(document.getElementById("ocr_interval_ms").value) || 400;
+  currentConfig.ocr_interval_ms = Number(document.getElementById("ocr_interval_ms").value) || 200;
 
   currentConfig.vad_energy_threshold = Number(document.getElementById("vad_energy_threshold").value) || 0.015;
-  currentConfig.vad_silence_ms = Number(document.getElementById("vad_silence_ms").value) || 450;
+  currentConfig.vad_silence_ms = Number(document.getElementById("vad_silence_ms").value) || 350;
   currentConfig.echo_gate_enabled = document.getElementById("echo_gate_enabled").checked;
   currentConfig.audio_device_name = document.getElementById("audio_device_name").value || "";
 
@@ -320,24 +321,29 @@ function applyLockStatus(locked) {
   btn.classList.toggle("active-blue", locked);
 }
 
+function applyConfigFieldsToUi(cfg) {
+  if (!cfg) return;
+  for (const id of TEXT_FIELDS) {
+    const el = document.getElementById(id);
+    if (el && cfg[id] !== undefined) el.value = cfg[id];
+  }
+  setModeSegmented(cfg.capture_mode, false);
+
+  document.getElementById("auto_subtitle_mode").checked = cfg.auto_subtitle_mode ?? true;
+  document.getElementById("smart_subtitle_filter").checked = cfg.smart_subtitle_filter ?? true;
+  document.getElementById("only_when_game_focused").checked = cfg.only_when_game_focused ?? true;
+  document.getElementById("ocr_interval_ms").value = cfg.ocr_interval_ms;
+
+  document.getElementById("vad_energy_threshold").value = cfg.vad_energy_threshold;
+  document.getElementById("vad_silence_ms").value = cfg.vad_silence_ms;
+  document.getElementById("echo_gate_enabled").checked = cfg.echo_gate_enabled;
+}
+
 async function init() {
   moveIndicator(document.querySelector(".tab-btn.active"));
 
   currentConfig = await invoke("get_config");
-  for (const id of TEXT_FIELDS) {
-    const el = document.getElementById(id);
-    if (el && currentConfig[id] !== undefined) el.value = currentConfig[id];
-  }
-  setModeSegmented(currentConfig.capture_mode, false);
-
-  document.getElementById("auto_subtitle_mode").checked = currentConfig.auto_subtitle_mode ?? true;
-  document.getElementById("smart_subtitle_filter").checked = currentConfig.smart_subtitle_filter ?? true;
-  document.getElementById("only_when_game_focused").checked = currentConfig.only_when_game_focused ?? true;
-  document.getElementById("ocr_interval_ms").value = currentConfig.ocr_interval_ms;
-
-  document.getElementById("vad_energy_threshold").value = currentConfig.vad_energy_threshold;
-  document.getElementById("vad_silence_ms").value = currentConfig.vad_silence_ms;
-  document.getElementById("echo_gate_enabled").checked = currentConfig.echo_gate_enabled;
+  applyConfigFieldsToUi(currentConfig);
 
   document.getElementById("dubbing_enabled").checked = currentConfig.dubbing_enabled;
   const volEl = document.getElementById("tts_volume");

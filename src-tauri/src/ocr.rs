@@ -697,6 +697,93 @@ pub fn crop_and_upscale_sharpen_rgba(
     Some((out_w, out_h, upscaled))
 }
 
+/// Converts noisy game subtitle strips into clean high-contrast dark-text-on-white
+/// while preserving anti-aliased glyph edges (inspired by LunaTranslator preprocessing).
+pub fn isolate_high_contrast_text_rgba(rgba: &[u8], width: u32, height: u32) -> Vec<u8> {
+    let pixel_cnt = (width as usize).saturating_mul(height as usize);
+    if pixel_cnt == 0 || rgba.len() < pixel_cnt * 4 {
+        return rgba.to_vec();
+    }
+
+    let mut lumas = Vec::with_capacity(pixel_cnt);
+    let mut hist = [0u32; 256];
+    for px in rgba[..pixel_cnt * 4].chunks_exact(4) {
+        let l = ((px[0] as u32 * 77 + px[1] as u32 * 150 + px[2] as u32 * 29) >> 8) as u8;
+        lumas.push(l);
+        hist[l as usize] += 1;
+    }
+
+    let pct = |q: f32| -> u8 {
+        let target = ((pixel_cnt as f32) * q) as u32;
+        let mut acc = 0u32;
+        for (val, &cnt) in hist.iter().enumerate() {
+            acc += cnt;
+            if acc >= target {
+                return val as u8;
+            }
+        }
+        255
+    };
+
+    let p10 = pct(0.10) as f32;
+    let p50 = pct(0.50) as f32;
+    let p92 = pct(0.92) as f32;
+
+    // Detect light-text-on-dark/mixed-bg vs dark-text-on-light-box
+    let light_text = p92 >= 180.0 && (p92 - p50) >= 35.0;
+    let mut out = vec![255u8; pixel_cnt * 4];
+
+    if light_text {
+        // Isolate bright glyph strokes cleanly as crisp black ink on white paper
+        let low_cut = (p50 + (p92 - p50) * 0.35).clamp(115.0, 210.0);
+        let high_cut = (p92 - 8.0).max(low_cut + 20.0);
+        let span = (high_cut - low_cut).max(1.0);
+        for (i, &l) in lumas.iter().enumerate() {
+            let t = ((l as f32 - low_cut) / span).clamp(0.0, 1.0);
+            let ink = ((1.0 - t) * 255.0).round() as u8;
+            let d = i * 4;
+            out[d] = ink;
+            out[d + 1] = ink;
+            out[d + 2] = ink;
+            out[d + 3] = 255;
+        }
+    } else {
+        // Contrast-stretch dark text on lighter dialogue box -> clean black ink on white
+        let low_cut = p10.min(130.0);
+        let high_cut = p50.max(low_cut + 30.0);
+        let span = (high_cut - low_cut).max(1.0);
+        for (i, &l) in lumas.iter().enumerate() {
+            let t = ((l as f32 - low_cut) / span).clamp(0.0, 1.0);
+            let val = (t * 255.0).round() as u8;
+            let d = i * 4;
+            out[d] = val;
+            out[d + 1] = val;
+            out[d + 2] = val;
+            out[d + 3] = 255;
+        }
+    }
+    out
+}
+
+/// Scores OCR output cleanliness: rewards multi-letter words & letters, penalizes noisy punctuation.
+pub fn ocr_readability_score(text: &str) -> i32 {
+    let mut score = 0i32;
+    for tok in text.split_whitespace() {
+        let alpha = tok.chars().filter(|c| c.is_alphabetic()).count() as i32;
+        let junk = tok
+            .chars()
+            .filter(|c| matches!(c, '|' | '~' | '^' | '_' | '`' | '\\' | '<' | '>'))
+            .count() as i32;
+        score += alpha * 3 - junk * 6;
+        if alpha >= 2 {
+            score += 4;
+        } else if alpha == 1 && tok.chars().count() == 1 && !matches!(tok, "I" | "a" | "A") {
+            score -= 2;
+        }
+    }
+    score
+}
+
 fn join_ocr_lines<'a>(lines: impl IntoIterator<Item = &'a OcrLineBox>) -> String {
     lines
         .into_iter()
@@ -780,14 +867,26 @@ pub fn windows_ocr_rgba(
         if let Some((uw, uh, strip)) =
             crop_and_upscale_sharpen_rgba(&rgba, width, height, cx, cy, cw, ch, target_scale)
         {
-            if let Ok(mut pass2_lines) = windows_ocr_lines(strip, uw, uh, source_lang) {
+            let isolated = isolate_high_contrast_text_rgba(&strip, uw, uh);
+            let mut candidates: Vec<String> = Vec::with_capacity(3);
+            candidates.push(pass1_text.clone());
+
+            if let Ok(mut pass2_lines) = windows_ocr_lines(strip, uw, uh, source_lang.clone()) {
                 pass2_lines.sort_by(|a, b| a.y.total_cmp(&b.y));
-                let pass2_text = join_ocr_lines(pass2_lines.iter());
-                let p1_alpha = pass1_text.chars().filter(|c| c.is_alphanumeric()).count();
-                let p2_alpha = pass2_text.chars().filter(|c| c.is_alphanumeric()).count();
-                if p2_alpha >= (p1_alpha * 3) / 4 && !pass2_text.is_empty() {
-                    return Ok(pass2_text);
+                let t = join_ocr_lines(pass2_lines.iter());
+                if !t.is_empty() {
+                    candidates.push(t);
                 }
+            }
+            if let Ok(mut iso_lines) = windows_ocr_lines(isolated, uw, uh, source_lang) {
+                iso_lines.sort_by(|a, b| a.y.total_cmp(&b.y));
+                let t = join_ocr_lines(iso_lines.iter());
+                if !t.is_empty() {
+                    candidates.push(t);
+                }
+            }
+            if let Some(best) = candidates.into_iter().max_by_key(|s| ocr_readability_score(s)) {
+                return Ok(best);
             }
         }
     }
@@ -1199,5 +1298,33 @@ mod tests {
         assert_eq!(uw, 50);
         assert_eq!(uh, 25);
         assert_eq!(out.len(), 50 * 25 * 4);
+    }
+
+    #[test]
+    fn isolate_contrast_turns_bright_text_dark_on_white() {
+        // Dark background (luma ~30) with bright white stroke pixels (245)
+        let mut rgba = vec![30u8; 20 * 10 * 4];
+        for px in rgba.chunks_exact_mut(4) {
+            px[3] = 255;
+        }
+        // Make ~15% pixels bright subtitle text
+        for i in 0..30 {
+            let d = i * 4;
+            rgba[d] = 245;
+            rgba[d + 1] = 245;
+            rgba[d + 2] = 245;
+        }
+        let iso = isolate_high_contrast_text_rgba(&rgba, 20, 10);
+        // White subtitle stroke becomes dark ink (< 40), dark background becomes white (> 230)
+        assert!(iso[0] < 40);
+        assert!(iso[40 * 4] > 230);
+    }
+
+    #[test]
+    fn readability_score_prefers_clean_words_over_glitches() {
+        assert!(
+            ocr_readability_score("I'm sure it's fine now.")
+                > ocr_readability_score("|'m sur3 _ ~ < it")
+        );
     }
 }

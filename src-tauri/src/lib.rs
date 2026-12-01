@@ -55,7 +55,11 @@ fn get_config(state: State<'_, AppState>) -> AppConfig {
 }
 
 #[tauri::command]
-fn save_config(app: AppHandle, state: State<'_, AppState>, cfg: AppConfig) -> Result<(), String> {
+fn save_config(app: AppHandle, state: State<'_, AppState>, mut cfg: AppConfig) -> Result<(), String> {
+    if cfg.game_profiles.is_empty() {
+        cfg.game_profiles = state.pipeline.cfg.read().game_profiles.clone();
+    }
+    cfg.save_active_profile();
     cfg.save_to(&config_file_path())?;
     *state.pipeline.cfg.write() = cfg.clone();
     sync_overlay_window(&app, &cfg);
@@ -147,9 +151,11 @@ fn set_ocr_region(app: AppHandle, state: State<'_, AppState>, region: OcrRegion)
         None
     };
     if let Some(ref fg) = bound_target {
+        cfg.save_active_profile();
         cfg.target_process = fg.exe_name.clone();
         state.pipeline.set_target_hwnd(fg.hwnd);
     }
+    cfg.save_active_profile();
     cfg.save_to(&config_file_path())?;
     *state.pipeline.cfg.write() = cfg;
     state.pipeline.reset_ocr_diff();
@@ -197,6 +203,11 @@ async fn apply_auto_detect_for_target(
         "Không tìm thấy cửa sổ đang mở. Hãy mở game hoặc trình duyệt rồi thử lại.".to_string()
     })?;
 
+    if !target.exe_name.is_empty() && !target.exe_name.eq_ignore_ascii_case(&cfg.target_process) {
+        cfg.save_active_profile();
+        cfg.apply_profile_for_process(&target.exe_name);
+    }
+
     // Save the full subtitle scan zone (not one locked narrow line) so subs at varying Y heights never clip
     let scan_band = window_focus::subtitle_scan_band(&target.rect);
     let lang = cfg.source_lang.clone();
@@ -227,6 +238,7 @@ async fn apply_auto_detect_for_target(
     cfg.auto_subtitle_mode = true;
     cfg.smart_subtitle_filter = true;
     cfg.target_process = target.exe_name.clone();
+    cfg.save_active_profile();
     state.pipeline.set_target_hwnd(target.hwnd);
     cfg.save_to(&config_file_path())?;
     *state.pipeline.cfg.write() = cfg;
@@ -269,6 +281,7 @@ async fn select_target_app(
     let trimmed = exe_name.trim().to_string();
     if hwnd == 0 && trimmed.is_empty() {
         let mut cfg = state.pipeline.cfg.write().clone();
+        cfg.save_active_profile();
         cfg.target_process.clear();
         state.pipeline.set_target_hwnd(0);
         cfg.save_to(&config_file_path())?;
@@ -280,7 +293,17 @@ async fn select_target_app(
     }
 
     state.pipeline.set_target_hwnd(hwnd);
-    let auto_mode = state.pipeline.cfg.read().auto_subtitle_mode;
+    let auto_mode = {
+        let mut cfg = state.pipeline.cfg.write().clone();
+        if !trimmed.is_empty() && !trimmed.eq_ignore_ascii_case(&cfg.target_process) {
+            cfg.save_active_profile();
+            cfg.apply_profile_for_process(&trimmed);
+            cfg.target_process = trimmed.clone();
+            let _ = cfg.save_to(&config_file_path());
+            *state.pipeline.cfg.write() = cfg.clone();
+        }
+        cfg.auto_subtitle_mode
+    };
     if auto_mode {
         match apply_auto_detect_for_target(&app, &state, hwnd, &trimmed, false).await {
             Ok(res) => Ok(Some(res)),
@@ -298,9 +321,12 @@ async fn select_target_app(
     } else {
         let mut cfg = state.pipeline.cfg.write().clone();
         cfg.target_process = trimmed.clone();
+        cfg.save_active_profile();
         cfg.save_to(&config_file_path())?;
+        let region_copy = cfg.ocr_region.clone();
         *state.pipeline.cfg.write() = cfg;
         state.pipeline.reset_ocr_diff();
+        let _ = app.emit("region-updated", region_copy);
         let _ = app.emit("target-process-updated", &trimmed);
         Ok(None)
     }

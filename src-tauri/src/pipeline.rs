@@ -236,28 +236,40 @@ impl PipelineManager {
                             };
 
                             if diff >= cfg.ocr_diff_threshold || row_diff >= 6.5 {
-                                // Wait ~100ms only when concentrated row diff suggests a fading-in subtitle;
-                                // crisp dialogue switches or gentle camera movement run with 0ms settle lag.
-                                let (w, h, rgba, luma) = if diff < 7.5 && row_diff >= 8.5 && row_diff < 18.0 {
-                                    tokio::time::sleep(Duration::from_millis(100)).await;
-                                    if stop_flag.load(Ordering::Relaxed) {
-                                        break;
-                                    }
-                                    let settle_region = region.clone();
-                                    match tokio::task::spawn_blocking(move || {
-                                        ocr::capture_region_rgba(&settle_region)
-                                    })
-                                    .await
-                                    {
-                                        Ok(Ok((sw, sh, srgba))) => {
-                                            let sluma = ocr::downsample_luma(&srgba, sw, sh);
-                                            (sw, sh, srgba, sluma)
+                                // Wait-for-Stability (inspired by LunaTranslator & RSTGameTranslation):
+                                // If text just started typing/fading, sample every 55ms (up to ~275ms) until
+                                // consecutive frames settle so long sentences finish rendering before OCR runs.
+                                let mut cur_w = w;
+                                let mut cur_h = h;
+                                let mut cur_rgba = rgba;
+                                let mut cur_luma = luma;
+                                if diff < 12.0 || row_diff >= 6.5 {
+                                    for _ in 0..5 {
+                                        tokio::time::sleep(Duration::from_millis(55)).await;
+                                        if stop_flag.load(Ordering::Relaxed) {
+                                            break;
                                         }
-                                        _ => (w, h, rgba, luma),
+                                        let settle_region = region.clone();
+                                        let Ok(Ok((sw, sh, srgba))) = tokio::task::spawn_blocking(move || {
+                                            ocr::capture_region_rgba(&settle_region)
+                                        })
+                                        .await
+                                        else {
+                                            break;
+                                        };
+                                        let sluma = ocr::downsample_luma(&srgba, sw, sh);
+                                        let s_diff = ocr::mean_luma_diff(&cur_luma, &sluma);
+                                        let s_row = ocr::peak_row_luma_diff(&cur_luma, &sluma);
+                                        cur_w = sw;
+                                        cur_h = sh;
+                                        cur_rgba = srgba;
+                                        cur_luma = sluma;
+                                        if s_diff < 0.75 && s_row < 2.6 {
+                                            break;
+                                        }
                                     }
-                                } else {
-                                    (w, h, rgba, luma)
-                                };
+                                }
+                                let (w, h, rgba, luma) = (cur_w, cur_h, cur_rgba, cur_luma);
                                 prev_luma = Some(luma);
                                 let t0 = Instant::now();
 

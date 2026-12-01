@@ -89,30 +89,19 @@ pub fn text_similarity(a: &str, b: &str) -> f32 {
     1.0 - dist / (m.max(n) as f32)
 }
 
-/// If `curr` extends or scrolls from `prev` (e.g. typewriter caption or 2-line scroll),
-/// returns only the unseen new tail instead of repeating already-spoken words.
+/// If a multi-line dialogue log scrolled (meaning the end of `prev` matches the start of `curr`
+/// and `prev` had earlier words before the overlap), returns only the newly scrolled tail.
+/// When a single sentence simply grows longer in place (`curr` starts with `prev`), returns `None`
+/// so the complete sentence is translated and shown without chopping off its beginning.
 fn strip_seen_overlap(prev: &str, curr: &str) -> Option<String> {
     let p_words: Vec<&str> = prev.split_whitespace().collect();
     let c_words: Vec<&str> = curr.split_whitespace().collect();
-    if p_words.is_empty() || c_words.is_empty() {
+    if p_words.len() < 5 || c_words.is_empty() {
         return None;
     }
 
-    // Case 1: Typewriter growth (`curr` starts with `prev`)
-    if c_words.len() > p_words.len() && p_words.len() >= 2 {
-        let same_prefix = p_words
-            .iter()
-            .zip(c_words.iter())
-            .filter(|(a, b)| a.eq_ignore_ascii_case(b))
-            .count();
-        if same_prefix >= p_words.len() {
-            let tail = c_words[p_words.len()..].join(" ");
-            return Some(tail);
-        }
-    }
-
-    // Case 2: 2-line scrolling overlap (suffix of `prev` matches prefix of `curr`)
-    let max_k = p_words.len().min(c_words.len());
+    // Only strip when `prev` had an earlier unshared prefix (>= 2 words before the overlap)
+    let max_k = (p_words.len() - 2).min(c_words.len());
     for k in (3..=max_k).rev() {
         let p_tail = &p_words[p_words.len() - k..];
         let c_head = &c_words[..k];
@@ -208,18 +197,27 @@ mod tests {
             Some("Press E to open")
         );
         assert!(d.accept_or_extract_delta("Press E to ope").is_none());
-        // Incremental 2nd sentence should emit ONLY the unseen tail
+        // In-place sentence extension must emit the FULL completed sentence (not chop the head)
         assert_eq!(
             d.accept_or_extract_delta("Press E to open and step inside quietly.")
                 .as_deref(),
-            Some("and step inside quietly.")
+            Some("Press E to open and step inside quietly.")
+        );
+        // True scrolled log overlap strips the already-read previous lines
+        let mut d_scroll = RecentTextDeduplicator::new(0.85, 5.0, 10);
+        let log1 = "First line finished. The door is locked";
+        let log2 = "The door is locked so check the basement.";
+        assert_eq!(d_scroll.accept_or_extract_delta(log1).as_deref(), Some(log1));
+        assert_eq!(
+            d_scroll.accept_or_extract_delta(log2).as_deref(),
+            Some("so check the basement.")
         );
         // Even if similarity >= 0.85, growing a long sentence by a few trailing words must NOT be dropped
         let mut d2 = RecentTextDeduplicator::new(0.85, 12.0, 10);
         let partial = "You must go inside the dark forest before midnight falls and find the";
         let full = "You must go inside the dark forest before midnight falls and find the lost key.";
         assert_eq!(d2.accept_or_extract_delta(partial).as_deref(), Some(partial));
-        assert_eq!(d2.accept_or_extract_delta(full).as_deref(), Some("lost key."));
+        assert_eq!(d2.accept_or_extract_delta(full).as_deref(), Some(full));
     }
 
     #[test]
