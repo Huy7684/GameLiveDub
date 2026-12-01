@@ -16,6 +16,7 @@ use tauri::{AppHandle, Emitter};
 use tokio::sync::mpsc;
 
 const LOCK_STREAK_REQUIRED: u32 = 5;
+const TRACKER_HISTORY_WINDOW: usize = 7;
 
 struct WindowScanState {
     tracker: AutoSubtitleTracker,
@@ -35,14 +36,11 @@ impl WindowScanState {
     }
 }
 
-/// Learns the game's subtitle vertical band after 5 distinct dialogue hits in the same region,
+/// Learns the game's subtitle vertical band after 5-of-7 distinct dialogue hits in the same region,
 /// then crops scans to that band for ~3x faster OCR while probing full screen when quiet.
 struct AutoSubtitleTracker {
     locked_norm: Option<(f32, f32)>,
-    streak_count: u32,
-    streak_y0: f32,
-    streak_y1: f32,
-    streak_center: f32,
+    recent_bands: Vec<(f32, f32)>,
     last_seen_text: String,
     last_sub_at: Instant,
     last_probe_at: Instant,
@@ -53,10 +51,7 @@ impl AutoSubtitleTracker {
         let now = Instant::now();
         Self {
             locked_norm: None,
-            streak_count: 0,
-            streak_y0: 0.0,
-            streak_y1: 0.0,
-            streak_center: 0.0,
+            recent_bands: Vec::with_capacity(TRACKER_HISTORY_WINDOW),
             last_seen_text: String::new(),
             last_sub_at: now,
             last_probe_at: now,
@@ -65,7 +60,7 @@ impl AutoSubtitleTracker {
 
     fn reset(&mut self) {
         self.locked_norm = None;
-        self.streak_count = 0;
+        self.recent_bands.clear();
         self.last_seen_text.clear();
         let now = Instant::now();
         self.last_sub_at = now;
@@ -132,10 +127,8 @@ impl AutoSubtitleTracker {
                 if full_center < lock0 - 0.04 || full_center > lock1 + 0.04 {
                     // Dialogue shifted to another area on screen -> unlock & track new band
                     self.locked_norm = None;
-                    self.streak_count = 1;
-                    self.streak_y0 = full_y0;
-                    self.streak_y1 = full_y1;
-                    self.streak_center = full_center;
+                    self.recent_bands.clear();
+                    self.recent_bands.push((full_y0, full_y1));
                     self.last_seen_text = text.to_string();
                     return true;
                 }
@@ -147,28 +140,29 @@ impl AutoSubtitleTracker {
             return false;
         }
 
-        // Only advance confidence streak when reading genuinely distinct dialogue lines
+        // Only advance voting window when reading genuinely distinct dialogue lines
         if !self.last_seen_text.is_empty() && text_similarity(text, &self.last_seen_text) >= 0.78 {
             return false;
         }
         self.last_seen_text = text.to_string();
 
-        if self.streak_count == 0 || (full_center - self.streak_center).abs() > 0.14 {
-            self.streak_count = 1;
-            self.streak_y0 = full_y0;
-            self.streak_y1 = full_y1;
-            self.streak_center = full_center;
-            return false;
+        self.recent_bands.push((full_y0, full_y1));
+        if self.recent_bands.len() > TRACKER_HISTORY_WINDOW {
+            self.recent_bands.remove(0);
         }
 
-        self.streak_y0 = self.streak_y0.min(full_y0);
-        self.streak_y1 = self.streak_y1.max(full_y1);
-        self.streak_center = (self.streak_y0 + self.streak_y1) * 0.5;
-        self.streak_count += 1;
+        let matching: Vec<(f32, f32)> = self
+            .recent_bands
+            .iter()
+            .copied()
+            .filter(|(y0, y1)| (((y0 + y1) * 0.5) - full_center).abs() <= 0.14)
+            .collect();
 
-        if self.streak_count >= LOCK_STREAK_REQUIRED {
-            let mut lo = (self.streak_y0 - 0.08).clamp(0.0, 1.0);
-            let mut hi = (self.streak_y1 + 0.06).clamp(0.0, 1.0);
+        if matching.len() >= LOCK_STREAK_REQUIRED as usize {
+            let min_y0 = matching.iter().map(|b| b.0).fold(f32::INFINITY, f32::min);
+            let max_y1 = matching.iter().map(|b| b.1).fold(0.0f32, f32::max);
+            let mut lo = (min_y0 - 0.08).clamp(0.0, 1.0);
+            let mut hi = (max_y1 + 0.06).clamp(0.0, 1.0);
             if hi - lo < 0.26 {
                 let extra = (0.26 - (hi - lo)) * 0.5;
                 lo = (lo - extra).clamp(0.0, 1.0);
@@ -182,9 +176,26 @@ impl AutoSubtitleTracker {
                 }
             }
             self.locked_norm = Some((lo, hi));
+            self.recent_bands.clear();
             return true;
         }
         false
+    }
+}
+
+struct RealtimeEmitGuard {
+    latest_ocr_seq: AtomicU64,
+    latest_emitted_seq: AtomicU64,
+    last_spoken: Mutex<Option<(String, Instant)>>,
+}
+
+impl RealtimeEmitGuard {
+    fn new() -> Self {
+        Self {
+            latest_ocr_seq: AtomicU64::new(0),
+            latest_emitted_seq: AtomicU64::new(0),
+            last_spoken: Mutex::new(None),
+        }
     }
 }
 
@@ -357,7 +368,7 @@ impl PipelineManager {
         tauri::async_runtime::spawn(async move {
             let mut win_states: HashMap<u64, WindowScanState> = HashMap::new();
             let mut was_focus_paused = false;
-            let ocr_seq = Arc::new(AtomicU64::new(0));
+            let emit_guard = Arc::new(RealtimeEmitGuard::new());
 
             while !stop_flag.load(Ordering::Relaxed) {
                 let cfg = cfg_lock.read().clone();
@@ -449,14 +460,14 @@ impl PipelineManager {
                                 }
                             };
 
-                            if diff >= cfg.ocr_diff_threshold || row_diff >= 6.5 {
+                            if diff >= cfg.ocr_diff_threshold || row_diff >= 8.5 {
                                 // Fast Wait-for-Stability: skip delay on abrupt text pops (row_diff >= 22);
                                 // otherwise check 45ms x up to 3 steps and exit as soon as text rows stop mutating.
                                 let mut cur_w = w;
                                 let mut cur_h = h;
                                 let mut cur_rgba = rgba;
                                 let mut cur_luma = luma;
-                                if !is_probe && row_diff < 22.0 && (diff < 12.0 || row_diff >= 6.5) {
+                                if !is_probe && row_diff < 22.0 && (diff < 12.0 || row_diff >= 8.5) {
                                     for _ in 0..3 {
                                         tokio::time::sleep(Duration::from_millis(45)).await;
                                         if stop_flag.load(Ordering::Relaxed) {
@@ -478,7 +489,7 @@ impl PipelineManager {
                                         cur_h = sh;
                                         cur_rgba = srgba;
                                         cur_luma = sluma;
-                                        if s_row < 5.5 && s_diff < 3.5 {
+                                        if s_row < 6.0 && s_diff < 3.5 {
                                             break;
                                         }
                                     }
@@ -514,13 +525,16 @@ impl PipelineManager {
                                         if let Some(delta_text) =
                                             extract_dedup_delta(&dedup, &cfg, &outcome.text)
                                         {
-                                            let my_seq = ocr_seq.fetch_add(1, Ordering::SeqCst) + 1;
+                                            let my_seq = emit_guard
+                                                .latest_ocr_seq
+                                                .fetch_add(1, Ordering::SeqCst)
+                                                + 1;
                                             let app_c = app.clone();
                                             let client_c = client.clone();
                                             let translator_c = translator.clone();
                                             let tts_c = tts.clone();
                                             let cfg_c = cfg.clone();
-                                            let seq_c = ocr_seq.clone();
+                                            let guard_c = emit_guard.clone();
                                             tauri::async_runtime::spawn(async move {
                                                 translate_and_emit(
                                                     &app_c,
@@ -531,7 +545,7 @@ impl PipelineManager {
                                                     delta_text,
                                                     "OCR",
                                                     t0,
-                                                    Some((&seq_c, my_seq)),
+                                                    Some((&guard_c, my_seq)),
                                                 )
                                                 .await;
                                             });
@@ -660,18 +674,19 @@ async fn translate_and_emit(
     delta_text: String,
     tag: &str,
     started: Instant,
-    latest_seq: Option<(&Arc<AtomicU64>, u64)>,
+    guard_ctx: Option<(&Arc<RealtimeEmitGuard>, u64)>,
 ) {
     match translator.translate(client, &delta_text, cfg).await {
         Ok(translated) if !translated.trim().is_empty() => {
-            if let Some((seq_arc, my_seq)) = latest_seq {
-                if seq_arc.load(Ordering::Relaxed) != my_seq {
+            if let Some((guard, my_seq)) = guard_ctx {
+                let prev = guard.latest_emitted_seq.fetch_max(my_seq, Ordering::SeqCst);
+                if prev > my_seq {
                     return;
                 }
             }
             let event = SubtitleEvent {
                 source_tag: tag.to_string(),
-                original_text: delta_text,
+                original_text: delta_text.clone(),
                 translated_text: translated.clone(),
                 latency_ms: started.elapsed().as_millis() as u64,
             };
@@ -683,8 +698,30 @@ async fn translate_and_emit(
                 }
             }
 
-            // Fire TTS in the background so OCR resumes watching immediately with zero stall
-            tts.speak_detached(app.clone(), client.clone(), translated, cfg.clone());
+            let should_speak = if let Some((guard, my_seq)) = guard_ctx {
+                if guard.latest_ocr_seq.load(Ordering::Relaxed) != my_seq {
+                    false
+                } else {
+                    let mut last = guard.last_spoken.lock();
+                    let is_repeat = last.as_ref().is_some_and(|(prev_src, prev_at)| {
+                        prev_at.elapsed() < Duration::from_secs(6)
+                            && text_similarity(&delta_text, prev_src) >= 0.72
+                    });
+                    if is_repeat {
+                        false
+                    } else {
+                        *last = Some((delta_text, Instant::now()));
+                        true
+                    }
+                }
+            } else {
+                true
+            };
+
+            if should_speak {
+                // Fire TTS in the background so OCR resumes watching immediately with zero stall
+                tts.speak_detached(app.clone(), client.clone(), translated, cfg.clone());
+            }
         }
         Ok(_) => {}
         Err(err) => {
@@ -769,5 +806,24 @@ mod tests {
             true
         ));
         assert!(t.locked_norm.is_none());
+    }
+
+    #[test]
+    fn tracker_locks_with_5_of_7_despite_transient_outlier() {
+        let full = full_band_1080p();
+        let mut t = AutoSubtitleTracker::new();
+
+        assert!(!t.record_observation("First line here.", &full, &full, Some((0.82, 0.87)), false));
+        assert!(!t.record_observation("Second line comes next.", &full, &full, Some((0.83, 0.88)), false));
+        // Transient mission banner / sign near top should not wipe bottom progress
+        assert!(!t.record_observation("MISSION PASSED RESIDENTS", &full, &full, Some((0.18, 0.24)), false));
+        assert!(!t.record_observation("Third dialogue line.", &full, &full, Some((0.82, 0.88)), false));
+        assert!(!t.record_observation("Fourth dialogue line!", &full, &full, Some((0.81, 0.87)), false));
+        assert!(t.locked_norm.is_none());
+
+        assert!(t.record_observation("Fifth dialogue line locks it.", &full, &full, Some((0.82, 0.89)), false));
+        let (locked_scan, is_locked) = t.current_scan_region(&full);
+        assert!(is_locked);
+        assert!(locked_scan.top > full.top + 400);
     }
 }
