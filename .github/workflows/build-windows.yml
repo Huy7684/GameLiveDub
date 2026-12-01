@@ -131,8 +131,20 @@ jobs:
           $file = Get-Item $outExe
           Write-Host ("Built {0} ({1:N2} MB)" -f $file.Name, ($file.Length / 1MB))
 
+      - name: Check signing configuration
+        id: sign_cfg
+        shell: pwsh
+        env:
+          SP_TOKEN: ${{ secrets.SIGNPATH_API_TOKEN }}
+          PFX_B64: ${{ secrets.WINDOWS_SIGN_PFX_BASE64 }}
+        run: |
+          $hasSp = if (-not [string]::IsNullOrWhiteSpace($env:SP_TOKEN)) { "true" } else { "false" }
+          $hasPfx = if (-not [string]::IsNullOrWhiteSpace($env:PFX_B64)) { "true" } else { "false" }
+          Write-Output "has_signpath=$hasSp" | Out-File -FilePath $env:GITHUB_OUTPUT -Append -Encoding utf8
+          Write-Output "has_pfx=$hasPfx" | Out-File -FilePath $env:GITHUB_OUTPUT -Append -Encoding utf8
+
       - name: Sign with PFX certificate (if WINDOWS_SIGN_PFX_BASE64 secret is set)
-        if: ${{ secrets.WINDOWS_SIGN_PFX_BASE64 != '' }}
+        if: steps.sign_cfg.outputs.has_pfx == 'true'
         shell: pwsh
         env:
           PFX_B64: ${{ secrets.WINDOWS_SIGN_PFX_BASE64 }}
@@ -155,7 +167,7 @@ jobs:
           if-no-files-found: error
 
       - name: Sign with SignPath Foundation (if SIGNPATH_API_TOKEN secret is set)
-        if: ${{ secrets.SIGNPATH_API_TOKEN != '' }}
+        if: steps.sign_cfg.outputs.has_signpath == 'true'
         uses: signpath/github-action-submit-signing-request@v2
         with:
           api-token: ${{ secrets.SIGNPATH_API_TOKEN }}
