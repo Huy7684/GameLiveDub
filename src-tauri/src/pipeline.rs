@@ -96,6 +96,12 @@ impl PipelineManager {
     pub fn prewarm_ai_models(&self) {
         let cfg = self.cfg.read().clone();
         let client = self.client.clone();
+        if cfg.ocr_engine == "paddle_ocr" && crate::ocr_paddle::is_available_for_lang(&cfg.source_lang) {
+            let lang = cfg.source_lang.clone();
+            tauri::async_runtime::spawn_blocking(move || {
+                crate::ocr_paddle::prewarm_for_lang(&lang);
+            });
+        }
         let key = cfg.ai_api_key.trim().to_string();
         if key.is_empty() {
             return;
@@ -221,11 +227,13 @@ impl PipelineManager {
                 };
 
                 if let Some(region) = active_region {
+                    let exclude_rects = collect_self_ui_rects(&app);
                     let cap_region = region.clone();
                     let cap_res = tokio::task::spawn_blocking(move || ocr::capture_region_rgba(&cap_region)).await;
 
                     match cap_res {
-                        Ok(Ok((w, h, rgba))) => {
+                        Ok(Ok((w, h, mut rgba))) => {
+                            ocr::mask_excluded_rects(&mut rgba, w, h, &region, &exclude_rects);
                             let luma = ocr::downsample_luma(&rgba, w, h);
                             let (diff, row_diff) = match &prev_luma {
                                 Some(prev) => (
@@ -250,13 +258,14 @@ impl PipelineManager {
                                             break;
                                         }
                                         let settle_region = region.clone();
-                                        let Ok(Ok((sw, sh, srgba))) = tokio::task::spawn_blocking(move || {
+                                        let Ok(Ok((sw, sh, mut srgba))) = tokio::task::spawn_blocking(move || {
                                             ocr::capture_region_rgba(&settle_region)
                                         })
                                         .await
                                         else {
                                             break;
                                         };
+                                        ocr::mask_excluded_rects(&mut srgba, sw, sh, &region, &exclude_rects);
                                         let sluma = ocr::downsample_luma(&srgba, sw, sh);
                                         let s_diff = ocr::mean_luma_diff(&cur_luma, &sluma);
                                         let s_row = ocr::peak_row_luma_diff(&cur_luma, &sluma);
@@ -273,22 +282,7 @@ impl PipelineManager {
                                 prev_luma = Some(luma);
                                 let t0 = Instant::now();
 
-                                // Exclude GameLiveDub's own visible main window so it never OCRs its own UI
-                                let exclude_self = app.get_webview_window("main").and_then(|w| {
-                                    if !w.is_visible().unwrap_or(false) || w.is_minimized().unwrap_or(false) {
-                                        return None;
-                                    }
-                                    let pos = w.outer_position().ok()?;
-                                    let size = w.outer_size().ok()?;
-                                    Some(crate::config::OcrRegion {
-                                        left: pos.x,
-                                        top: pos.y,
-                                        width: size.width,
-                                        height: size.height,
-                                    })
-                                });
-
-                                match ocr::run_ocr(&client, rgba, w, h, &cfg, region, exclude_self).await {
+                                match ocr::run_ocr(&client, rgba, w, h, &cfg, region, exclude_rects).await {
                                     Ok(raw_text) if !raw_text.trim().is_empty() => {
                                         if let Some(delta_text) = extract_dedup_delta(&dedup, &cfg, &raw_text) {
                                             let my_seq = ocr_seq.fetch_add(1, Ordering::SeqCst) + 1;
@@ -392,6 +386,25 @@ impl PipelineManager {
             }
         });
     }
+}
+
+fn collect_self_ui_rects(app: &AppHandle) -> Vec<crate::config::OcrRegion> {
+    let mut rects = Vec::new();
+    for label in ["main", "overlay"] {
+        if let Some(w) = app.get_webview_window(label) {
+            if w.is_visible().unwrap_or(false) && !w.is_minimized().unwrap_or(false) {
+                if let (Ok(pos), Ok(size)) = (w.outer_position(), w.outer_size()) {
+                    rects.push(crate::config::OcrRegion {
+                        left: pos.x,
+                        top: pos.y,
+                        width: size.width,
+                        height: size.height,
+                    });
+                }
+            }
+        }
+    }
+    rects
 }
 
 fn extract_dedup_delta(

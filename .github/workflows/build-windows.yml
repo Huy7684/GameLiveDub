@@ -98,6 +98,37 @@ jobs:
         with:
           workspaces: src-tauri
 
+      - name: Cache PP-OCRv5 ONNX models
+        uses: actions/cache@v4
+        with:
+          path: src-tauri/models
+          key: ppocrv5-onnx-v1
+
+      - name: Download PP-OCRv5 ONNX models (for embedded offline neural OCR)
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Force src-tauri/models | Out-Null
+          $files = @(
+            @{ repo = "PaddlePaddle/PP-OCRv5_mobile_det_onnx"; src = "inference.onnx"; dst = "ppocrv5_det.onnx" },
+            @{ repo = "PaddlePaddle/PP-OCRv5_mobile_det_onnx"; src = "inference.yml"; dst = "ppocrv5_det.yml" },
+            @{ repo = "PaddlePaddle/en_PP-OCRv5_mobile_rec_onnx"; src = "inference.onnx"; dst = "ppocrv5_rec_en.onnx" },
+            @{ repo = "PaddlePaddle/en_PP-OCRv5_mobile_rec_onnx"; src = "inference.yml"; dst = "ppocrv5_rec_en.yml" },
+            @{ repo = "PaddlePaddle/PP-OCRv5_mobile_rec_onnx"; src = "inference.onnx"; dst = "ppocrv5_rec_cjk.onnx" },
+            @{ repo = "PaddlePaddle/PP-OCRv5_mobile_rec_onnx"; src = "inference.yml"; dst = "ppocrv5_rec_cjk.yml" },
+            @{ repo = "PaddlePaddle/latin_PP-OCRv5_mobile_rec_onnx"; src = "inference.onnx"; dst = "ppocrv5_rec_latin.onnx" },
+            @{ repo = "PaddlePaddle/latin_PP-OCRv5_mobile_rec_onnx"; src = "inference.yml"; dst = "ppocrv5_rec_latin.yml" },
+            @{ repo = "PaddlePaddle/korean_PP-OCRv5_mobile_rec_onnx"; src = "inference.onnx"; dst = "ppocrv5_rec_korean.onnx" },
+            @{ repo = "PaddlePaddle/korean_PP-OCRv5_mobile_rec_onnx"; src = "inference.yml"; dst = "ppocrv5_rec_korean.yml" }
+          )
+          foreach ($f in $files) {
+            $outPath = "src-tauri/models/$($f.dst)"
+            if (-not (Test-Path $outPath) -or (Get-Item $outPath).Length -lt 100) {
+              $url = "https://huggingface.co/$($f.repo)/resolve/main/$($f.src)"
+              Write-Host "Downloading $url -> $outPath"
+              Invoke-WebRequest -Uri $url -OutFile $outPath -UseBasicParsing
+            }
+          }
+
       - name: Stamp version into Cargo.toml and tauri.conf.json
         shell: pwsh
         run: |

@@ -7,3 +7,4 @@ src-tauri/gen/
 *.wav
 .env
 config.local.json
+src-tauri/models/

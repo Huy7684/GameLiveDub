@@ -116,13 +116,21 @@ pub fn polish_spoken_vietnamese(src_text: &str, vi_text: &str) -> String {
     if s_low == "never mind." || s_low == "nevermind." {
         return "Thôi bỏ đi.".into();
     }
-    v_trim
+    let cleaned = v_trim
         .replace("Cái quái gì địa ngục", "Cái quái gì thế")
         .replace("cái quái gì địa ngục", "cái quái gì thế")
         .replace("Hãy làm cho nó dễ dàng", "Cứ bình tĩnh")
         .replace("hãy làm cho nó dễ dàng", "cứ bình tĩnh")
         .replace("Cái xấu của tôi", "Lỗi của tôi")
         .replace("Bạn cá cược", "Chắc chắn rồi")
+        .replace("A-kẻ ", "Một kẻ ")
+        .replace("A-người ", "Một người ");
+    if let Some(rest) = cleaned.strip_prefix("A-") {
+        if rest.chars().next().is_some_and(|c| c.is_alphabetic()) {
+            return format!("Một {rest}");
+        }
+    }
+    cleaned
 }
 
 pub fn apply_glossary(text: &str, pairs: &[(String, String)]) -> String {

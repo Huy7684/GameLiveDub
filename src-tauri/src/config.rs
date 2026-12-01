@@ -125,7 +125,7 @@ impl Default for AppConfig {
             source_lang: "en".into(),
             target_lang: "vi".into(),
             capture_mode: "screen_ocr".into(),
-            ocr_engine: "windows_ocr".into(),
+            ocr_engine: "paddle_ocr".into(),
             ocr_interval_ms: 200,
             ocr_diff_threshold: 2.8,
             ocr_region: OcrRegion::default(),
@@ -158,6 +158,7 @@ impl Default for AppConfig {
     }
 }
 
+#[allow(dead_code)]
 pub fn config_file_path() -> PathBuf {
     let base = std::env::var_os("APPDATA")
         .map(PathBuf::from)
@@ -165,7 +166,19 @@ pub fn config_file_path() -> PathBuf {
     base.join("GameLiveDub").join("config.json")
 }
 
+/// Removes any leftover persisted app directory (`%APPDATA%\GameLiveDub`) so every launch
+/// behaves like a fresh installation and leaves zero saved settings/history after exit.
+pub fn wipe_persisted_data() {
+    let path = config_file_path();
+    if let Some(dir) = path.parent() {
+        let _ = fs::remove_dir_all(dir);
+    } else {
+        let _ = fs::remove_file(path);
+    }
+}
+
 impl AppConfig {
+    #[allow(dead_code)]
     pub fn load_from(path: &Path) -> Self {
         let mut cfg: Self = match fs::read_to_string(path) {
             Ok(raw) => serde_json::from_str(&raw).unwrap_or_default(),
@@ -179,6 +192,7 @@ impl AppConfig {
         cfg
     }
 
+    #[allow(dead_code)]
     pub fn save_to(&self, path: &Path) -> Result<(), String> {
         if let Some(parent) = path.parent() {
             fs::create_dir_all(parent).map_err(|e| e.to_string())?;

@@ -2,6 +2,7 @@ mod ai_models;
 mod audio;
 mod config;
 mod ocr;
+mod ocr_paddle;
 mod pipeline;
 mod stt;
 mod text_filter;
@@ -10,7 +11,7 @@ mod tts;
 mod window_focus;
 
 use audio::AudioDeviceInfo;
-use config::{config_file_path, AppConfig, OcrRegion};
+use config::{wipe_persisted_data, AppConfig, OcrRegion};
 use pipeline::{PipelineManager, SubtitleEvent};
 use serde::Serialize;
 use std::sync::Arc;
@@ -36,7 +37,7 @@ struct AutoDetectResult {
 
 fn sync_overlay_window(app: &AppHandle, cfg: &AppConfig) {
     if let Some(ov) = app.get_webview_window("overlay") {
-        let _ = ov.set_content_protected(true);
+        let _ = ov.set_content_protected(false);
         let _ = ov.set_ignore_cursor_events(cfg.overlay.locked);
         let _ = ov.set_position(PhysicalPosition::new(cfg.overlay.x, cfg.overlay.y));
         let _ = ov.set_size(PhysicalSize::new(cfg.overlay.width.clamp(380, 2200), 260));
@@ -60,7 +61,6 @@ fn save_config(app: AppHandle, state: State<'_, AppState>, mut cfg: AppConfig) -
         cfg.game_profiles = state.pipeline.cfg.read().game_profiles.clone();
     }
     cfg.save_active_profile();
-    cfg.save_to(&config_file_path())?;
     *state.pipeline.cfg.write() = cfg.clone();
     sync_overlay_window(&app, &cfg);
     Ok(())
@@ -112,7 +112,6 @@ fn toggle_overlay_lock(app: AppHandle, state: State<'_, AppState>) -> bool {
 fn do_toggle_overlay_lock(app: &AppHandle, pipeline: &PipelineManager) -> bool {
     let mut cfg = pipeline.cfg.write().clone();
     cfg.overlay.locked = !cfg.overlay.locked;
-    let _ = cfg.save_to(&config_file_path());
     *pipeline.cfg.write() = cfg.clone();
     sync_overlay_window(app, &cfg);
     let _ = app.emit("overlay-lock-status", cfg.overlay.locked);
@@ -156,7 +155,6 @@ fn set_ocr_region(app: AppHandle, state: State<'_, AppState>, region: OcrRegion)
         state.pipeline.set_target_hwnd(fg.hwnd);
     }
     cfg.save_active_profile();
-    cfg.save_to(&config_file_path())?;
     *state.pipeline.cfg.write() = cfg;
     state.pipeline.reset_ocr_diff();
     let _ = app.emit("region-updated", region);
@@ -176,19 +174,23 @@ fn list_game_windows() -> Vec<window_focus::ForegroundApp> {
     window_focus::list_open_windows()
 }
 
-fn visible_main_window_rect(app: &AppHandle) -> Option<OcrRegion> {
-    let w = app.get_webview_window("main")?;
-    if !w.is_visible().unwrap_or(false) || w.is_minimized().unwrap_or(false) {
-        return None;
+fn visible_ui_rects(app: &AppHandle) -> Vec<OcrRegion> {
+    let mut rects = Vec::new();
+    for label in ["main", "overlay"] {
+        if let Some(w) = app.get_webview_window(label) {
+            if w.is_visible().unwrap_or(false) && !w.is_minimized().unwrap_or(false) {
+                if let (Ok(pos), Ok(size)) = (w.outer_position(), w.outer_size()) {
+                    rects.push(OcrRegion {
+                        left: pos.x,
+                        top: pos.y,
+                        width: size.width,
+                        height: size.height,
+                    });
+                }
+            }
+        }
     }
-    let pos = w.outer_position().ok()?;
-    let size = w.outer_size().ok()?;
-    Some(OcrRegion {
-        left: pos.x,
-        top: pos.y,
-        width: size.width,
-        height: size.height,
-    })
+    rects
 }
 
 async fn apply_auto_detect_for_target(
@@ -211,17 +213,23 @@ async fn apply_auto_detect_for_target(
     // Save the full subtitle scan zone (not one locked narrow line) so subs at varying Y heights never clip
     let scan_band = window_focus::subtitle_scan_band(&target.rect);
     let lang = cfg.source_lang.clone();
-    let exclude_self = visible_main_window_rect(app);
+    let exclude_ui = visible_ui_rects(app);
 
     let probe_band = scan_band.clone();
     let sample_text = tokio::task::spawn_blocking(move || -> String {
-        let Ok((w, h, rgba)) = ocr::capture_region_rgba(&probe_band) else {
+        let Ok((w, h, mut rgba)) = ocr::capture_region_rgba(&probe_band) else {
             return String::new();
         };
-        let Ok(lines) = ocr::windows_ocr_lines(rgba, w, h, lang) else {
-            return String::new();
+        ocr::mask_excluded_rects(&mut rgba, w, h, &probe_band, &exclude_ui);
+        let lines = if crate::ocr_paddle::is_available_for_lang(&lang) {
+            match crate::ocr_paddle::recognize_lines(&rgba, w, h, &lang) {
+                Ok(l) => l,
+                Err(_) => ocr::windows_ocr_lines(rgba, w, h, lang).unwrap_or_default(),
+            }
+        } else {
+            ocr::windows_ocr_lines(rgba, w, h, lang).unwrap_or_default()
         };
-        let kept = ocr::select_subtitle_lines(&lines, &probe_band, true, exclude_self.as_ref());
+        let kept = ocr::select_subtitle_lines_multi(&lines, &probe_band, true, &exclude_ui);
         kept.into_iter()
             .map(|l| l.text.trim())
             .collect::<Vec<_>>()
@@ -240,7 +248,6 @@ async fn apply_auto_detect_for_target(
     cfg.target_process = target.exe_name.clone();
     cfg.save_active_profile();
     state.pipeline.set_target_hwnd(target.hwnd);
-    cfg.save_to(&config_file_path())?;
     *state.pipeline.cfg.write() = cfg;
     state.pipeline.reset_ocr_diff();
 
@@ -284,7 +291,6 @@ async fn select_target_app(
         cfg.save_active_profile();
         cfg.target_process.clear();
         state.pipeline.set_target_hwnd(0);
-        cfg.save_to(&config_file_path())?;
         *state.pipeline.cfg.write() = cfg;
         state.pipeline.reset_ocr_diff();
         let _ = app.emit("target-process-updated", "");
@@ -299,7 +305,6 @@ async fn select_target_app(
             cfg.save_active_profile();
             cfg.apply_profile_for_process(&trimmed);
             cfg.target_process = trimmed.clone();
-            let _ = cfg.save_to(&config_file_path());
             *state.pipeline.cfg.write() = cfg.clone();
         }
         cfg.auto_subtitle_mode
@@ -311,7 +316,6 @@ async fn select_target_app(
                 // Selected window is minimized right now: remember target cleanly without failing
                 let mut cfg = state.pipeline.cfg.write().clone();
                 cfg.target_process = trimmed.clone();
-                cfg.save_to(&config_file_path())?;
                 *state.pipeline.cfg.write() = cfg;
                 state.pipeline.reset_ocr_diff();
                 let _ = app.emit("target-process-updated", &trimmed);
@@ -322,7 +326,6 @@ async fn select_target_app(
         let mut cfg = state.pipeline.cfg.write().clone();
         cfg.target_process = trimmed.clone();
         cfg.save_active_profile();
-        cfg.save_to(&config_file_path())?;
         let region_copy = cfg.ocr_region.clone();
         *state.pipeline.cfg.write() = cfg;
         state.pipeline.reset_ocr_diff();
@@ -351,7 +354,6 @@ fn reset_overlay_position(app: AppHandle, state: State<'_, AppState>) -> Result<
     };
     cfg.overlay.x = x;
     cfg.overlay.y = y;
-    cfg.save_to(&config_file_path())?;
     *state.pipeline.cfg.write() = cfg.clone();
     sync_overlay_window(&app, &cfg);
     Ok(())
@@ -369,7 +371,6 @@ fn overlay_moved(state: State<'_, AppState>, x: i32, y: i32) {
     let mut cfg = state.pipeline.cfg.write().clone();
     cfg.overlay.x = x;
     cfg.overlay.y = y;
-    let _ = cfg.save_to(&config_file_path());
     *state.pipeline.cfg.write() = cfg;
 }
 
@@ -377,7 +378,7 @@ fn overlay_moved(state: State<'_, AppState>, x: i32, y: i32) {
 async fn preview_overlay(app: AppHandle, state: State<'_, AppState>) -> Result<(), String> {
     let cfg = state.pipeline.cfg.read().clone();
     if let Some(ov) = app.get_webview_window("overlay") {
-        let _ = ov.set_content_protected(true);
+        let _ = ov.set_content_protected(false);
         let _ = ov.show();
     }
     let event = SubtitleEvent {
@@ -452,7 +453,7 @@ async fn test_voice_and_overlay(app: AppHandle, state: State<'_, AppState>) -> R
     let cfg = state.pipeline.cfg.read().clone();
     if cfg.overlay.enabled {
         if let Some(ov) = app.get_webview_window("overlay") {
-            let _ = ov.set_content_protected(true);
+            let _ = ov.set_content_protected(false);
             let _ = ov.show();
         }
     }
@@ -483,7 +484,9 @@ fn register_shortcut(app: &AppHandle, key_str: &str, action: impl Fn(&AppHandle)
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
-    let loaded_cfg = AppConfig::load_from(&config_file_path());
+    // Ephemeral fresh-start mode: always wipe any previous persisted config/data on startup
+    wipe_persisted_data();
+    let loaded_cfg = AppConfig::default();
     let pipeline = Arc::new(PipelineManager::new(loaded_cfg.clone()));
 
     tauri::Builder::default()
@@ -520,6 +523,7 @@ pub fn run() {
                         }
                         "quit" => {
                             p_menu.stop(app);
+                            wipe_persisted_data();
                             app.exit(0);
                         }
                         _ => {}
@@ -566,6 +570,8 @@ pub fn run() {
                     if state.pipeline.is_running() {
                         api.prevent_close();
                         let _ = window.hide();
+                    } else {
+                        wipe_persisted_data();
                     }
                 }
             }

@@ -130,11 +130,58 @@ fn is_hud_noise_line(trimmed: &str) -> bool {
     false
 }
 
+/// Masks out any UI/overlay rectangles inside `rgba` before luma diffing and OCR so
+/// GameLiveDub never detects its own overlay animations or reads its own subtitle capsule.
+pub fn mask_excluded_rects(
+    rgba: &mut [u8],
+    width: u32,
+    height: u32,
+    scan_region: &OcrRegion,
+    exclude_rects: &[OcrRegion],
+) {
+    if width == 0 || height == 0 || rgba.len() < (width as usize) * (height as usize) * 4 {
+        return;
+    }
+    let stride = (width as usize) * 4;
+    for ex in exclude_rects {
+        if !ex.is_valid() {
+            continue;
+        }
+        let rx0 = (ex.left - 6 - scan_region.left).clamp(0, width as i32) as usize;
+        let ry0 = (ex.top - 6 - scan_region.top).clamp(0, height as i32) as usize;
+        let rx1 = (ex.left + ex.width as i32 + 6 - scan_region.left).clamp(0, width as i32) as usize;
+        let ry1 = (ex.top + ex.height as i32 + 6 - scan_region.top).clamp(0, height as i32) as usize;
+        if rx1 <= rx0 || ry1 <= ry0 {
+            continue;
+        }
+        for y in ry0..ry1 {
+            let row_start = y * stride;
+            for x in rx0..rx1 {
+                let d = row_start + x * 4;
+                rgba[d] = 12;
+                rgba[d + 1] = 14;
+                rgba[d + 2] = 18;
+                rgba[d + 3] = 255;
+            }
+        }
+    }
+}
+
 pub fn select_subtitle_lines<'a>(
     lines: &'a [OcrLineBox],
     scan_region: &OcrRegion,
     spatial_filter: bool,
     exclude_rect: Option<&OcrRegion>,
+) -> Vec<&'a OcrLineBox> {
+    let slice = exclude_rect.map(std::slice::from_ref).unwrap_or(&[]);
+    select_subtitle_lines_multi(lines, scan_region, spatial_filter, slice)
+}
+
+pub fn select_subtitle_lines_multi<'a>(
+    lines: &'a [OcrLineBox],
+    scan_region: &OcrRegion,
+    spatial_filter: bool,
+    exclude_rects: &[OcrRegion],
 ) -> Vec<&'a OcrLineBox> {
     let img_w = scan_region.width as f32;
     let img_h = scan_region.height as f32;
@@ -151,17 +198,17 @@ pub fn select_subtitle_lines<'a>(
             continue;
         }
 
-        // Ignore any text inside GameLiveDub's own UI window if it overlaps the capture zone
-        if let Some(ex) = exclude_rect {
-            let abs_cx = scan_region.left as f32 + line.x + line.width * 0.5;
-            let abs_cy = scan_region.top as f32 + line.y + line.height * 0.5;
-            if abs_cx >= ex.left as f32 - 8.0
+        // Ignore any text inside GameLiveDub's own main/overlay windows if they overlap the capture zone
+        let abs_cx = scan_region.left as f32 + line.x + line.width * 0.5;
+        let abs_cy = scan_region.top as f32 + line.y + line.height * 0.5;
+        let in_excluded = exclude_rects.iter().any(|ex| {
+            abs_cx >= ex.left as f32 - 8.0
                 && abs_cx <= (ex.left + ex.width as i32) as f32 + 8.0
                 && abs_cy >= ex.top as f32 - 8.0
                 && abs_cy <= (ex.top + ex.height as i32) as f32 + 8.0
-            {
-                continue;
-            }
+        });
+        if in_excluded {
+            continue;
         }
 
         if spatial_filter {
@@ -802,7 +849,7 @@ pub fn windows_ocr_rgba(
     source_lang: String,
     spatial_filter: bool,
     scan_region: &OcrRegion,
-    exclude_rect: Option<&OcrRegion>,
+    exclude_rects: &[OcrRegion],
 ) -> Result<String, String> {
     // If user selected a compact custom box (< 900px wide & < 260px tall), upscale it immediately before Pass 1
     let (pass1_w, pass1_h, pass1_rgba, scale_used) = if width < 900 && height < 260 {
@@ -833,14 +880,15 @@ pub fn windows_ocr_rgba(
     } else {
         raw_lines
     };
-    let kept = select_subtitle_lines(&lines, scan_region, spatial_filter, exclude_rect);
+    let kept = select_subtitle_lines_multi(&lines, scan_region, spatial_filter, exclude_rects);
     let pass1_text = join_ocr_lines(kept.iter().copied());
     if kept.is_empty() {
         return Ok(pass1_text);
     }
 
     // Pass 2: if subtitles were read at small pixel height (< 44px) inside a larger capture frame,
-    // tightly crop around the detected subtitle cluster, upscale 2.5x + sharpen, and re-OCR.
+    // widen horizontally across the subtitle band (`pad_x >= 320px`) so missing edge words over bright
+    // backgrounds are recovered, upscale 2x-2.8x + sharpen + contrast-isolate, and pick cleanest read.
     let avg_h = kept.iter().map(|l| l.height).sum::<f32>() / (kept.len() as f32);
     if width >= 900 && avg_h > 0.0 && avg_h < 44.0 {
         let min_x = kept.iter().map(|l| l.x).fold(f32::INFINITY, f32::min);
@@ -854,8 +902,8 @@ pub fn windows_ocr_rgba(
             .map(|l| l.y + l.height)
             .fold(0.0f32, f32::max);
 
-        let pad_x = 48.0f32;
-        let pad_y = 22.0f32;
+        let pad_x = (width as f32 * 0.28).max(320.0);
+        let pad_y = 26.0f32;
         let cx = ((min_x - pad_x).max(0.0) as u32).min(width.saturating_sub(1));
         let cy = ((min_y - pad_y).max(0.0) as u32).min(height.saturating_sub(1));
         let cr = ((max_r + pad_x).min(width as f32) as u32).clamp(cx + 1, width.max(1));
@@ -910,24 +958,27 @@ pub async fn run_ocr(
     height: u32,
     cfg: &AppConfig,
     scan_region: OcrRegion,
-    exclude_rect: Option<OcrRegion>,
+    exclude_rects: Vec<OcrRegion>,
 ) -> Result<String, String> {
     match cfg.ocr_engine.as_str() {
         "gemini_vision" => match ocr_gemini_vision(client, &rgba, width, height, cfg).await {
             Ok(txt) => Ok(txt),
             Err(VisionErr::Fatal(e)) => Err(e),
             Err(VisionErr::Fallback) => {
-                run_windows_ocr_blocking(rgba, width, height, cfg, scan_region, exclude_rect).await
+                run_local_ocr_blocking(rgba, width, height, cfg, scan_region, exclude_rects).await
             }
         },
         "openai_vision" => match ocr_openai_vision(client, &rgba, width, height, cfg).await {
             Ok(txt) => Ok(txt),
             Err(VisionErr::Fatal(e)) => Err(e),
             Err(VisionErr::Fallback) => {
-                run_windows_ocr_blocking(rgba, width, height, cfg, scan_region, exclude_rect).await
+                run_local_ocr_blocking(rgba, width, height, cfg, scan_region, exclude_rects).await
             }
         },
-        _ => run_windows_ocr_blocking(rgba, width, height, cfg, scan_region, exclude_rect).await,
+        "paddle_ocr" => {
+            run_local_ocr_blocking(rgba, width, height, cfg, scan_region, exclude_rects).await
+        }
+        _ => run_windows_ocr_blocking(rgba, width, height, cfg, scan_region, exclude_rects).await,
     }
 }
 
@@ -936,13 +987,50 @@ enum VisionErr {
     Fallback,
 }
 
+async fn run_local_ocr_blocking(
+    rgba: Vec<u8>,
+    width: u32,
+    height: u32,
+    cfg: &AppConfig,
+    scan_region: OcrRegion,
+    exclude_rects: Vec<OcrRegion>,
+) -> Result<String, String> {
+    let lang = cfg.source_lang.clone();
+    let spatial = cfg.smart_subtitle_filter;
+    let try_paddle = crate::ocr_paddle::is_available_for_lang(&lang);
+    tokio::task::spawn_blocking(move || {
+        if try_paddle {
+            if let Ok(lines) = crate::ocr_paddle::recognize_lines(&rgba, width, height, &lang) {
+                let kept = select_subtitle_lines_multi(
+                    &lines,
+                    &scan_region,
+                    spatial,
+                    &exclude_rects,
+                );
+                return Ok(join_ocr_lines(kept.iter().copied()));
+            }
+        }
+        windows_ocr_rgba(
+            rgba,
+            width,
+            height,
+            lang,
+            spatial,
+            &scan_region,
+            &exclude_rects,
+        )
+    })
+    .await
+    .map_err(|e| format!("OCR join error: {e}"))?
+}
+
 async fn run_windows_ocr_blocking(
     rgba: Vec<u8>,
     width: u32,
     height: u32,
     cfg: &AppConfig,
     scan_region: OcrRegion,
-    exclude_rect: Option<OcrRegion>,
+    exclude_rects: Vec<OcrRegion>,
 ) -> Result<String, String> {
     let lang = cfg.source_lang.clone();
     let spatial = cfg.smart_subtitle_filter;
@@ -954,7 +1042,7 @@ async fn run_windows_ocr_blocking(
             lang,
             spatial,
             &scan_region,
-            exclude_rect.as_ref(),
+            &exclude_rects,
         )
     })
     .await
