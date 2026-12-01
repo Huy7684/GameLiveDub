@@ -35,11 +35,13 @@ struct AutoDetectResult {
     sample_text: String,
 }
 
-fn sync_overlay_window(app: &AppHandle, cfg: &AppConfig) {
+fn sync_overlay_window(app: &AppHandle, cfg: &AppConfig, apply_position: bool) {
     if let Some(ov) = app.get_webview_window("overlay") {
         let _ = ov.set_content_protected(false);
         let _ = ov.set_ignore_cursor_events(cfg.overlay.locked);
-        let _ = ov.set_position(PhysicalPosition::new(cfg.overlay.x, cfg.overlay.y));
+        if apply_position {
+            let _ = ov.set_position(PhysicalPosition::new(cfg.overlay.x, cfg.overlay.y));
+        }
         let _ = ov.set_size(PhysicalSize::new(cfg.overlay.width.clamp(380, 2200), 260));
         if cfg.overlay.enabled && !cfg.overlay.locked {
             let _ = ov.show();
@@ -57,12 +59,18 @@ fn get_config(state: State<'_, AppState>) -> AppConfig {
 
 #[tauri::command]
 fn save_config(app: AppHandle, state: State<'_, AppState>, mut cfg: AppConfig) -> Result<(), String> {
-    if cfg.game_profiles.is_empty() {
-        cfg.game_profiles = state.pipeline.cfg.read().game_profiles.clone();
+    {
+        let existing = state.pipeline.cfg.read();
+        if cfg.game_profiles.is_empty() {
+            cfg.game_profiles = existing.game_profiles.clone();
+        }
+        // Preserve live dragged overlay coordinates instead of letting stale UI state snap it back
+        cfg.overlay.x = existing.overlay.x;
+        cfg.overlay.y = existing.overlay.y;
     }
     cfg.save_active_profile();
     *state.pipeline.cfg.write() = cfg.clone();
-    sync_overlay_window(&app, &cfg);
+    sync_overlay_window(&app, &cfg, false);
     Ok(())
 }
 
@@ -113,7 +121,7 @@ fn do_toggle_overlay_lock(app: &AppHandle, pipeline: &PipelineManager) -> bool {
     let mut cfg = pipeline.cfg.write().clone();
     cfg.overlay.locked = !cfg.overlay.locked;
     *pipeline.cfg.write() = cfg.clone();
-    sync_overlay_window(app, &cfg);
+    sync_overlay_window(app, &cfg, false);
     let _ = app.emit("overlay-lock-status", cfg.overlay.locked);
     cfg.overlay.locked
 }
@@ -355,7 +363,7 @@ fn reset_overlay_position(app: AppHandle, state: State<'_, AppState>) -> Result<
     cfg.overlay.x = x;
     cfg.overlay.y = y;
     *state.pipeline.cfg.write() = cfg.clone();
-    sync_overlay_window(&app, &cfg);
+    sync_overlay_window(&app, &cfg, true);
     Ok(())
 }
 
@@ -367,11 +375,13 @@ fn cancel_region_selector(app: AppHandle) {
 }
 
 #[tauri::command]
-fn overlay_moved(state: State<'_, AppState>, x: i32, y: i32) {
-    let mut cfg = state.pipeline.cfg.write().clone();
+fn overlay_moved(app: AppHandle, state: State<'_, AppState>, x: i32, y: i32) {
+    if let Some(ov) = app.get_webview_window("overlay") {
+        let _ = ov.set_position(PhysicalPosition::new(x, y));
+    }
+    let mut cfg = state.pipeline.cfg.write();
     cfg.overlay.x = x;
     cfg.overlay.y = y;
-    *state.pipeline.cfg.write() = cfg;
 }
 
 #[tauri::command]
@@ -497,7 +507,7 @@ pub fn run() {
         })
         .setup(move |app| {
             let handle = app.handle().clone();
-            sync_overlay_window(&handle, &loaded_cfg);
+            sync_overlay_window(&handle, &loaded_cfg, true);
 
             // System Tray
             let show_item = MenuItem::with_id(app, "show", "Mở GameLiveDub", true, None::<&str>)?;
@@ -564,6 +574,14 @@ pub fn run() {
             Ok(())
         })
         .on_window_event(|window, event| {
+            if window.label() == "overlay" {
+                if let tauri::WindowEvent::Moved(pos) = event {
+                    let state = window.state::<AppState>();
+                    let mut cfg = state.pipeline.cfg.write();
+                    cfg.overlay.x = pos.x;
+                    cfg.overlay.y = pos.y;
+                }
+            }
             if window.label() == "main" {
                 if let tauri::WindowEvent::CloseRequested { api, .. } = event {
                     let state = window.state::<AppState>();

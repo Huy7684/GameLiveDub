@@ -36,6 +36,10 @@
     .capsule.unlocked {
       border-color: rgba(34, 211, 238, 0.52);
       cursor: grab;
+      touch-action: none;
+    }
+    .capsule.unlocked.dragging {
+      cursor: grabbing;
     }
     .capsule.pop {
       animation: pop-in 0.28s cubic-bezier(0.28, 1.32, 0.54, 1);
@@ -70,9 +74,9 @@
 </head>
 <body>
   <div class="wrap">
-    <div class="capsule unlocked" id="capsule" data-tauri-drag-region>
-      <div class="orig" id="orig" data-tauri-drag-region style="display:none;"></div>
-      <div class="trans" id="trans" data-tauri-drag-region>Kéo khung này đến vị trí phụ đề • Bấm F11 để khóa</div>
+    <div class="capsule unlocked" id="capsule">
+      <div class="orig" id="orig" style="display:none;"></div>
+      <div class="trans" id="trans">Kéo khung này đến vị trí phụ đề • Bấm F11 để khóa</div>
     </div>
   </div>
   <script>
@@ -139,14 +143,79 @@
       }, 9000);
     });
 
-    window.addEventListener("mouseup", async () => {
-      if (!locked) {
-        try {
-          const pos = await win.outerPosition();
-          await invoke("overlay_moved", { x: pos.x, y: pos.y });
-        } catch {}
-      }
+    // Custom pointer-capture drag so WS_EX_NOACTIVATE (focusable:false) never aborts/snaps back
+    let dragActive = false;
+    let dragReady = false;
+    let dragPointerId = null;
+    let startScreenX = 0;
+    let startScreenY = 0;
+    let startWinX = 0;
+    let startWinY = 0;
+    let dragScale = 1;
+    let rafPending = false;
+    let lastTargetX = 0;
+    let lastTargetY = 0;
+
+    capsule.addEventListener("pointerdown", async (e) => {
+      if (locked || e.button !== 0) return;
+      e.preventDefault();
+      dragActive = true;
+      dragReady = false;
+      dragPointerId = e.pointerId;
+      startScreenX = e.screenX;
+      startScreenY = e.screenY;
+      capsule.classList.add("dragging");
+      try {
+        capsule.setPointerCapture(e.pointerId);
+      } catch {}
+      try {
+        const [pos, scale] = await Promise.all([
+          win.outerPosition(),
+          win.scaleFactor().catch(() => window.devicePixelRatio || 1),
+        ]);
+        if (!dragActive) return;
+        startWinX = pos.x;
+        startWinY = pos.y;
+        dragScale = Number(scale) || window.devicePixelRatio || 1;
+        lastTargetX = startWinX;
+        lastTargetY = startWinY;
+        dragReady = true;
+      } catch {}
     });
+
+    capsule.addEventListener("pointermove", (e) => {
+      if (!dragActive || !dragReady || locked) return;
+      lastTargetX = Math.round(startWinX + (e.screenX - startScreenX) * dragScale);
+      lastTargetY = Math.round(startWinY + (e.screenY - startScreenY) * dragScale);
+      if (rafPending) return;
+      rafPending = true;
+      requestAnimationFrame(() => {
+        rafPending = false;
+        if (!dragActive || !dragReady) return;
+        invoke("overlay_moved", { x: lastTargetX, y: lastTargetY }).catch(() => {});
+      });
+    });
+
+    async function endDrag(e) {
+      if (!dragActive) return;
+      dragActive = false;
+      capsule.classList.remove("dragging");
+      if (dragPointerId !== null) {
+        try {
+          capsule.releasePointerCapture(dragPointerId);
+        } catch {}
+        dragPointerId = null;
+      }
+      if (dragReady) {
+        dragReady = false;
+        const fx = Math.round(startWinX + (e.screenX - startScreenX) * dragScale);
+        const fy = Math.round(startWinY + (e.screenY - startScreenY) * dragScale);
+        invoke("overlay_moved", { x: fx, y: fy }).catch(() => {});
+      }
+    }
+
+    capsule.addEventListener("pointerup", endDrag);
+    capsule.addEventListener("pointercancel", endDrag);
 
     invoke("get_config").then((cfg) => applyCfg(cfg.overlay)).catch(() => {});
   </script>

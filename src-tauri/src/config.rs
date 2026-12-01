@@ -151,7 +151,7 @@ impl Default for AppConfig {
             tts_engine: "google_tts".into(),
             tts_volume: 90,
             tts_speed: 1.25,
-            interrupt_previous_tts: true,
+            interrupt_previous_tts: false,
             overlay: OverlayConfig::default(),
             game_profiles: HashMap::new(),
         }

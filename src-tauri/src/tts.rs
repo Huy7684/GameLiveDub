@@ -4,11 +4,12 @@ use reqwest::Client;
 use rodio::{Decoder, OutputStream, Sink};
 use std::collections::{HashMap, VecDeque};
 use std::io::Cursor;
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::sync::mpsc::{self, Sender};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 use tauri::{AppHandle, Emitter};
+use tokio::sync::Mutex as AsyncMutex;
 
 pub fn split_tts_chunks(text: &str, max_len: usize) -> Vec<String> {
     let cleaned = text.split_whitespace().collect::<Vec<_>>().join(" ");
@@ -62,6 +63,8 @@ pub struct TtsEngine {
     speaking_until: Arc<Mutex<Instant>>,
     is_playing: Arc<AtomicBool>,
     speech_gen: Arc<AtomicU64>,
+    enqueue_lock: Arc<AsyncMutex<()>>,
+    pending_sentences: Arc<AtomicUsize>,
     player_tx: Sender<PlayerCmd>,
     cache: Mp3Cache,
 }
@@ -72,6 +75,8 @@ impl TtsEngine {
         let is_playing = Arc::new(AtomicBool::new(false));
         let speaking_until = Arc::new(Mutex::new(Instant::now()));
         let speech_gen = Arc::new(AtomicU64::new(0));
+        let enqueue_lock = Arc::new(AsyncMutex::new(()));
+        let pending_sentences = Arc::new(AtomicUsize::new(0));
         let cache = Arc::new(Mutex::new((HashMap::new(), VecDeque::with_capacity(128))));
         let (tx, rx) = mpsc::channel::<PlayerCmd>();
 
@@ -136,6 +141,8 @@ impl TtsEngine {
             speaking_until,
             is_playing,
             speech_gen,
+            enqueue_lock,
+            pending_sentences,
             player_tx: tx,
             cache,
         }
@@ -162,35 +169,48 @@ impl TtsEngine {
         self.is_playing.load(Ordering::Relaxed) || Instant::now() < *self.speaking_until.lock()
     }
 
-    /// Fire-and-forget ultra-low-latency dubbing: cancels older in-flight TTS immediately
-    /// and spawns concurrent chunk prefetching without blocking the OCR loop.
+    /// Fire-and-forget ultra-low-latency dubbing:
+    /// - If `interrupt_previous_tts` is enabled, cancels older speech immediately.
+    /// - Otherwise finishes speaking the current sentence cleanly and queues up to 3 upcoming lines.
     pub fn speak_detached(&self, app: AppHandle, client: Client, text: String, cfg: AppConfig) {
         if !cfg.dubbing_enabled || self.is_muted() {
             return;
         }
-        let my_gen = self.speech_gen.fetch_add(1, Ordering::SeqCst) + 1;
-        if cfg.interrupt_previous_tts {
+        let my_gen = if cfg.interrupt_previous_tts {
+            let g = self.speech_gen.fetch_add(1, Ordering::SeqCst) + 1;
             let _ = self.player_tx.send(PlayerCmd::StopAll);
-        }
+            self.pending_sentences.store(0, Ordering::SeqCst);
+            g
+        } else {
+            if self.pending_sentences.load(Ordering::Relaxed) >= 4 {
+                return;
+            }
+            self.speech_gen.load(Ordering::SeqCst)
+        };
 
+        self.pending_sentences.fetch_add(1, Ordering::SeqCst);
         let muted = self.muted.clone();
         let speech_gen = self.speech_gen.clone();
+        let enqueue_lock = self.enqueue_lock.clone();
+        let pending_sentences = self.pending_sentences.clone();
         let player_tx = self.player_tx.clone();
         let cache = self.cache.clone();
 
         tauri::async_runtime::spawn(async move {
-            if let Err(err) = speak_with_shared(
+            let res = speak_with_shared(
                 &client,
                 &text,
                 &cfg,
                 my_gen,
                 &muted,
                 &speech_gen,
+                &enqueue_lock,
                 &player_tx,
                 &cache,
             )
-            .await
-            {
+            .await;
+            pending_sentences.fetch_sub(1, Ordering::SeqCst);
+            if let Err(err) = res {
                 let _ = app.emit("pipeline-error", format!("TTS error: {err}"));
             }
         });
@@ -200,10 +220,13 @@ impl TtsEngine {
         if !cfg.dubbing_enabled || self.is_muted() {
             return Ok(());
         }
-        let my_gen = self.speech_gen.fetch_add(1, Ordering::SeqCst) + 1;
-        if cfg.interrupt_previous_tts {
+        let my_gen = if cfg.interrupt_previous_tts {
+            let g = self.speech_gen.fetch_add(1, Ordering::SeqCst) + 1;
             let _ = self.player_tx.send(PlayerCmd::StopAll);
-        }
+            g
+        } else {
+            self.speech_gen.load(Ordering::SeqCst)
+        };
         speak_with_shared(
             client,
             text,
@@ -211,6 +234,7 @@ impl TtsEngine {
             my_gen,
             &self.muted,
             &self.speech_gen,
+            &self.enqueue_lock,
             &self.player_tx,
             &self.cache,
         )
@@ -273,6 +297,7 @@ async fn speak_with_shared(
     my_gen: u64,
     muted: &Arc<AtomicBool>,
     speech_gen: &Arc<AtomicU64>,
+    enqueue_lock: &Arc<AsyncMutex<()>>,
     player_tx: &Sender<PlayerCmd>,
     cache: &Mp3Cache,
 ) -> Result<(), String> {
@@ -298,6 +323,9 @@ async fn speak_with_shared(
             fetch_mp3_cached(&c, &ch, &l, &chunk).await
         }));
     }
+
+    // Serialize appending chunks of the same sentence to the sink so queued sentences never interleave
+    let _guard = enqueue_lock.lock().await;
 
     for (idx, h) in handles.into_iter().enumerate() {
         if muted.load(Ordering::Relaxed) || speech_gen.load(Ordering::Relaxed) != my_gen {
