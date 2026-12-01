@@ -65,7 +65,6 @@ pub struct TtsEngine {
     speech_gen: Arc<AtomicU64>,
     enqueue_lock: Arc<AsyncMutex<()>>,
     pending_sentences: Arc<AtomicUsize>,
-    sink_depth: Arc<AtomicUsize>,
     player_tx: Sender<PlayerCmd>,
     cache: Mp3Cache,
 }
@@ -78,13 +77,11 @@ impl TtsEngine {
         let speech_gen = Arc::new(AtomicU64::new(0));
         let enqueue_lock = Arc::new(AsyncMutex::new(()));
         let pending_sentences = Arc::new(AtomicUsize::new(0));
-        let sink_depth = Arc::new(AtomicUsize::new(0));
         let cache = Arc::new(Mutex::new((HashMap::new(), VecDeque::with_capacity(128))));
         let (tx, rx) = mpsc::channel::<PlayerCmd>();
 
         let playing_flag = is_playing.clone();
         let until_lock = speaking_until.clone();
-        let depth_flag = sink_depth.clone();
 
         std::thread::spawn(move || {
             let Ok((_stream, handle)) = OutputStream::try_default() else {
@@ -109,16 +106,10 @@ impl TtsEngine {
                             }
                         }
                         if let Ok(source) = Decoder::new(Cursor::new(mp3)) {
-                            let effective_speed = if !interrupt && !sink.empty() {
-                                (speed * 1.12).clamp(0.75, 1.55)
-                            } else {
-                                speed.clamp(0.75, 1.65)
-                            };
                             sink.set_volume(volume.clamp(0.0, 1.0));
-                            sink.set_speed(effective_speed);
+                            sink.set_speed(speed.clamp(0.75, 1.65));
                             sink.append(source);
                             sink.play();
-                            depth_flag.store(sink.len(), Ordering::Relaxed);
                             playing_flag.store(true, Ordering::Relaxed);
                         }
                     }
@@ -127,15 +118,12 @@ impl TtsEngine {
                         if let Ok(new_sink) = Sink::try_new(&handle) {
                             sink = new_sink;
                         }
-                        depth_flag.store(0, Ordering::Relaxed);
                         if playing_flag.swap(false, Ordering::Relaxed) {
                             *until_lock.lock() = Instant::now() + Duration::from_millis(320);
                         }
                     }
                     Err(mpsc::RecvTimeoutError::Timeout) => {
-                        let len = sink.len();
-                        depth_flag.store(len, Ordering::Relaxed);
-                        if len == 0 {
+                        if sink.empty() {
                             if playing_flag.swap(false, Ordering::Relaxed) {
                                 *until_lock.lock() = Instant::now() + Duration::from_millis(320);
                             }
@@ -155,7 +143,6 @@ impl TtsEngine {
             speech_gen,
             enqueue_lock,
             pending_sentences,
-            sink_depth,
             player_tx: tx,
             cache,
         }
@@ -184,7 +171,7 @@ impl TtsEngine {
 
     /// Fire-and-forget ultra-low-latency dubbing:
     /// - If `interrupt_previous_tts` is enabled, cancels older speech immediately.
-    /// - Otherwise finishes speaking the current sentence cleanly and caps queue depth so fast games don't fall behind.
+    /// - Otherwise finishes speaking the current sentence cleanly and queues up to 3 upcoming lines.
     pub fn speak_detached(&self, app: AppHandle, client: Client, text: String, cfg: AppConfig) {
         if !cfg.dubbing_enabled || self.is_muted() {
             return;
@@ -195,9 +182,7 @@ impl TtsEngine {
             self.pending_sentences.store(0, Ordering::SeqCst);
             g
         } else {
-            if self.pending_sentences.load(Ordering::Relaxed) >= 2
-                || self.sink_depth.load(Ordering::Relaxed) >= 3
-            {
+            if self.pending_sentences.load(Ordering::Relaxed) >= 4 {
                 return;
             }
             self.speech_gen.load(Ordering::SeqCst)

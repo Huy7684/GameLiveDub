@@ -220,16 +220,12 @@ pub fn select_subtitle_lines_multi<'a>(
                 let right_norm = (line.x + line.width) / img_w;
                 let cx = (line.x + line.width * 0.5) / img_w;
                 let cy = (line.y + line.height * 0.5) / img_h;
-                let is_narrow = line.width < img_w * 0.34;
+                let is_narrow = line.width < img_w * 0.28;
 
-                // Drop corner watermarks, top-left radar/objective boxes, top-right HUD stats, and corner tags
+                // Drop corner watermarks, top-left radar notifications, and seekbar edge tags
                 if is_narrow
-                    && ((cy > 0.76 && (left_norm > 0.68 || right_norm < 0.30))
-                        || (cy < 0.22
-                            && ((left_norm < 0.10 && right_norm < 0.42)
-                                || (left_norm > 0.62 && right_norm > 0.85)
-                                || right_norm < 0.32
-                                || left_norm > 0.70)))
+                    && ((cy > 0.76 && (left_norm > 0.70 || right_norm < 0.28))
+                        || (cy < 0.18 && (right_norm < 0.30 || left_norm > 0.70)))
                 {
                     continue;
                 }
@@ -265,35 +261,6 @@ pub fn select_subtitle_lines_multi<'a>(
             }
         }
         clusters.push(vec![line]);
-    }
-
-    // On full-window scans, reject isolated mid/upper-screen 3D props, license plates, and signs
-    // so driving scenes without bottom dialogue don't falsely translate street signs.
-    if img_h >= 500.0 {
-        clusters.retain(|cluster| {
-            let avg_cy = cluster
-                .iter()
-                .map(|l| (l.y + l.height * 0.5) / img_h)
-                .sum::<f32>()
-                / cluster.len() as f32;
-            if cluster.len() > 1 || avg_cy >= 0.70 {
-                return true;
-            }
-            let line = cluster[0];
-            if !line.text.is_ascii() {
-                return true;
-            }
-            let alpha = line.text.chars().filter(|c| c.is_ascii_alphabetic()).count();
-            let has_lower = line.text.chars().any(|c| c.is_ascii_lowercase());
-            let has_punct = line.text.chars().any(|c| matches!(c, '.' | ',' | '!' | '?' | ';' | ':'));
-            if alpha < 12 && !has_punct {
-                return false;
-            }
-            if !has_lower && line.width < img_w * 0.32 && !has_punct {
-                return false;
-            }
-            true
-        });
     }
 
     clusters
@@ -1433,41 +1400,6 @@ mod tests {
         let kept_top = select_subtitle_lines(&top_rpg, &scan, true, None);
         assert_eq!(kept_top.len(), 1);
         assert!(kept_top[0].text.contains("Pelican Town"));
-    }
-
-    #[test]
-    fn full_window_filter_drops_gta_street_signs_and_license_plates() {
-        let scan = OcrRegion {
-            left: 192,
-            top: 54,
-            width: 1536,
-            height: 1015,
-        };
-        let props_and_hud = vec![
-            OcrLineBox {
-                text: "Press E to sound horn.".into(),
-                x: 24.0,
-                y: 28.0,
-                width: 320.0,
-                height: 22.0,
-            },
-            OcrLineBox {
-                text: "46EEK572".into(),
-                x: 710.0,
-                y: 610.0,
-                width: 110.0,
-                height: 24.0,
-            },
-            OcrLineBox {
-                text: "AMMU-NATION".into(),
-                x: 620.0,
-                y: 440.0,
-                width: 280.0,
-                height: 30.0,
-            },
-        ];
-        let kept = select_subtitle_lines(&props_and_hud, &scan, true, None);
-        assert!(kept.is_empty());
     }
 
     #[test]
