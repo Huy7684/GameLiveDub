@@ -6,7 +6,7 @@ const appWindow = getCurrentWindow();
 let currentConfig = null;
 let saveTimer = null;
 
-// ---------------- Spring Ripple & Subtle Specular Glare ----------------
+// ---------------- Spring Click Ripple ----------------
 document.addEventListener("pointerdown", (e) => {
   const btn = e.target.closest(".spring-btn");
   if (!btn) return;
@@ -22,25 +22,17 @@ document.addEventListener("pointerdown", (e) => {
   wave.addEventListener("animationend", () => wave.remove(), { once: true });
 });
 
-document.addEventListener("mousemove", (e) => {
-  for (const card of document.querySelectorAll(".glass-card")) {
-    const r = card.getBoundingClientRect();
-    card.style.setProperty("--mx", `${e.clientX - r.left}px`);
-    card.style.setProperty("--my", `${e.clientY - r.top}px`);
-  }
-});
-
 // ---------------- Titlebar Controls ----------------
 document.getElementById("btn-min").addEventListener("click", () => appWindow.minimize());
 document.getElementById("btn-close").addEventListener("click", () => appWindow.close());
 
-// ---------------- Sidebar Navigation + Sliding Glass Pill ----------------
-const navButtons = Array.from(document.querySelectorAll(".nav-btn"));
+// ---------------- Top Floating Pill Tabs ----------------
+const navButtons = Array.from(document.querySelectorAll(".tab-btn"));
 const indicator = document.getElementById("nav-indicator");
 
 function moveIndicator(btn) {
-  const idx = navButtons.indexOf(btn);
-  indicator.style.transform = `translateY(${idx * 42}px)`;
+  indicator.style.width = `${btn.offsetWidth}px`;
+  indicator.style.transform = `translateX(${btn.offsetLeft - 3}px)`;
 }
 
 navButtons.forEach((btn) => {
@@ -75,6 +67,8 @@ segButtons.forEach((btn) => {
   btn.addEventListener("click", () => setModeSegmented(btn.dataset.mode, true));
 });
 window.addEventListener("resize", () => {
+  const activeTab = document.querySelector(".tab-btn.active");
+  if (activeTab) moveIndicator(activeTab);
   if (currentConfig) setModeSegmented(currentConfig.capture_mode, false);
 });
 
@@ -109,7 +103,7 @@ async function persistConfig() {
 
   currentConfig.ocr_interval_ms = Number(document.getElementById("ocr_interval_ms").value) || 400;
   currentConfig.vad_energy_threshold = Number(document.getElementById("vad_energy_threshold").value) || 0.015;
-  currentConfig.vad_silence_ms = Number(document.getElementById("vad_silence_ms").value) || 650;
+  currentConfig.vad_silence_ms = Number(document.getElementById("vad_silence_ms").value) || 450;
   currentConfig.echo_gate_enabled = document.getElementById("echo_gate_enabled").checked;
   currentConfig.audio_device_name = document.getElementById("audio_device_name").value || "";
 
@@ -124,14 +118,13 @@ async function persistConfig() {
   currentConfig.overlay.bg_opacity = Number(document.getElementById("overlay_bg_opacity").value) || 175;
   currentConfig.overlay.width = Number(document.getElementById("overlay_width").value) || 860;
 
-  document.getElementById("vad-label").textContent = currentConfig.vad_energy_threshold.toFixed(3);
   await invoke("save_config", { cfg: currentConfig });
 }
 
 function updateRegionBadge(region) {
   const badge = document.getElementById("region-badge");
   if (region && region.width >= 20 && region.height >= 20) {
-    badge.textContent = `OCR: ${region.width}×${region.height} px`;
+    badge.textContent = `OCR: ${region.width}×${region.height}`;
     badge.className = "region-chip ok";
   } else {
     badge.textContent = "Chưa chọn vùng (F10)";
@@ -176,14 +169,16 @@ function applyRunStatus(running) {
 }
 
 function applyMuteStatus(muted) {
-  document.getElementById("mute-label").textContent = muted ? "Lồng tiếng: Tắt" : "Lồng tiếng: Bật";
+  document.getElementById("mute-label").textContent = muted ? "Tiếng: Tắt" : "Tiếng: Bật";
 }
 
 function applyLockStatus(locked) {
-  document.getElementById("lock-label").textContent = locked ? "Overlay: Xuyên chuột" : "Overlay: Mở khóa";
+  document.getElementById("lock-label").textContent = locked ? "Overlay: Khóa" : "Overlay: Mở";
 }
 
 async function init() {
+  moveIndicator(document.querySelector(".tab-btn.active"));
+
   currentConfig = await invoke("get_config");
   for (const id of TEXT_FIELDS) {
     const el = document.getElementById(id);
@@ -195,7 +190,6 @@ async function init() {
   document.getElementById("vad_energy_threshold").value = currentConfig.vad_energy_threshold;
   document.getElementById("vad_silence_ms").value = currentConfig.vad_silence_ms;
   document.getElementById("echo_gate_enabled").checked = currentConfig.echo_gate_enabled;
-  document.getElementById("vad-label").textContent = Number(currentConfig.vad_energy_threshold).toFixed(3);
 
   document.getElementById("dubbing_enabled").checked = currentConfig.dubbing_enabled;
   document.getElementById("tts_volume").value = currentConfig.tts_volume;
@@ -275,7 +269,7 @@ document.getElementById("btn-clear-log").addEventListener("click", () => {
   feed.innerHTML = '<div class="history-empty" id="history-empty">Chưa có câu thoại nào được dịch.</div>';
   document.getElementById("hero-orig").textContent = "";
   document.getElementById("hero-trans").textContent = "Chờ hội thoại mới...";
-  document.getElementById("hero-meta").textContent = "Chờ hội thoại";
+  document.getElementById("hero-meta").textContent = "Chờ hội thoại...";
 });
 
 // ---------------- Backend Events ----------------

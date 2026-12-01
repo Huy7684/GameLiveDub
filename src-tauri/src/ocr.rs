@@ -4,6 +4,8 @@ use image::codecs::png::PngEncoder;
 use image::{ColorType, ImageEncoder};
 use reqwest::Client;
 use serde_json::json;
+use std::sync::mpsc;
+use std::sync::OnceLock;
 use xcap::Monitor;
 
 pub fn capture_region_rgba(region: &OcrRegion) -> Result<(u32, u32, Vec<u8>), String> {
@@ -85,16 +87,42 @@ pub fn mean_luma_diff(a: &[u8], b: &[u8]) -> f32 {
     sum as f32 / a.len() as f32
 }
 
-#[cfg(windows)]
-pub fn init_winrt_thread() {
-    use windows::Win32::System::WinRT::{RoInitialize, RO_INIT_MULTITHREADED};
-    unsafe {
-        let _ = RoInitialize(RO_INIT_MULTITHREADED);
-    }
+struct OcrJob {
+    rgba: Vec<u8>,
+    width: u32,
+    height: u32,
+    source_lang: String,
+    reply: mpsc::Sender<Result<String, String>>,
 }
 
-#[cfg(not(windows))]
-pub fn init_winrt_thread() {}
+#[cfg(windows)]
+fn get_ocr_worker() -> &'static mpsc::Sender<OcrJob> {
+    static WORKER: OnceLock<mpsc::Sender<OcrJob>> = OnceLock::new();
+    WORKER.get_or_init(|| {
+        let (tx, rx) = mpsc::channel::<OcrJob>();
+        std::thread::Builder::new()
+            .name("win-ocr-mta".into())
+            .spawn(move || {
+                use windows::Win32::System::Com::{CoInitializeEx, COINIT_MULTITHREADED};
+                use windows::Win32::System::WinRT::{RoInitialize, RO_INIT_MULTITHREADED};
+                unsafe {
+                    let _ = CoInitializeEx(None, COINIT_MULTITHREADED);
+                    let _ = RoInitialize(RO_INIT_MULTITHREADED);
+                }
+                while let Ok(job) = rx.recv() {
+                    let res = windows_ocr_rgba_on_mta(
+                        &job.rgba,
+                        job.width,
+                        job.height,
+                        &job.source_lang,
+                    );
+                    let _ = job.reply.send(res);
+                }
+            })
+            .expect("spawn win-ocr-mta thread");
+        tx
+    })
+}
 
 #[cfg(windows)]
 fn create_win_ocr_engine(source_lang: &str) -> Result<windows::Media::Ocr::OcrEngine, String> {
@@ -137,36 +165,104 @@ fn create_win_ocr_engine(source_lang: &str) -> Result<windows::Media::Ocr::OcrEn
 }
 
 #[cfg(windows)]
-pub fn windows_ocr_rgba(rgba: &[u8], width: u32, height: u32, source_lang: &str) -> Result<String, String> {
+fn bitmap_from_bgra_buffer(
+    bgra: &[u8],
+    width: u32,
+    height: u32,
+) -> Result<windows::Graphics::Imaging::SoftwareBitmap, String> {
+    use windows::Graphics::Imaging::{BitmapPixelFormat, SoftwareBitmap};
+    use windows::Storage::Streams::{DataWriter, IBuffer};
+
+    let writer = DataWriter::new().map_err(|e| format!("DataWriter::new: {e}"))?;
+    writer
+        .WriteBytes(bgra)
+        .map_err(|e| format!("WriteBytes: {e}"))?;
+    let buffer: IBuffer = writer
+        .DetachBuffer()
+        .map_err(|e| format!("DetachBuffer: {e}"))?;
+
+    SoftwareBitmap::CreateCopyFromBuffer(
+        &buffer,
+        BitmapPixelFormat::Bgra8,
+        width as i32,
+        height as i32,
+    )
+    .map_err(|e| format!("CreateCopyFromBuffer: {e}"))
+}
+
+#[cfg(windows)]
+fn bitmap_via_png_decoder(
+    rgba: &[u8],
+    width: u32,
+    height: u32,
+) -> Result<windows::Graphics::Imaging::SoftwareBitmap, String> {
     use windows::core::Interface;
-    use windows::Graphics::Imaging::{BitmapBufferAccessMode, BitmapPixelFormat, SoftwareBitmap};
-    use windows::Win32::System::WinRT::IMemoryBufferByteAccess;
+    use windows::Graphics::Imaging::BitmapDecoder;
+    use windows::Storage::Streams::{
+        DataWriter, IOutputStream, IRandomAccessStream, InMemoryRandomAccessStream,
+    };
 
-    let software_bitmap = SoftwareBitmap::Create(BitmapPixelFormat::Rgba8, width as i32, height as i32)
-        .map_err(|e| format!("SoftwareBitmap::Create failed: {e}"))?;
+    let mut png_bytes = Vec::new();
+    let encoder = PngEncoder::new(&mut png_bytes);
+    encoder
+        .write_image(rgba, width, height, ColorType::Rgba8.into())
+        .map_err(|e| format!("PNG encode failed: {e}"))?;
 
-    {
-        let bitmap_buffer = software_bitmap
-            .LockBuffer(BitmapBufferAccessMode::Write)
-            .map_err(|e| format!("LockBuffer failed: {e}"))?;
-        let interop: IMemoryBufferByteAccess = bitmap_buffer
-            .cast()
-            .map_err(|e| format!("IMemoryBufferByteAccess cast failed: {e}"))?;
+    let stream =
+        InMemoryRandomAccessStream::new().map_err(|e| format!("InMemoryRandomAccessStream: {e}"))?;
+    let out_stream: IOutputStream = stream
+        .cast()
+        .map_err(|e| format!("cast IOutputStream: {e}"))?;
+    let writer = DataWriter::CreateDataWriter(&out_stream)
+        .map_err(|e| format!("DataWriter::CreateDataWriter: {e}"))?;
+    writer
+        .WriteBytes(&png_bytes)
+        .map_err(|e| format!("WriteBytes PNG: {e}"))?;
+    writer
+        .StoreAsync()
+        .map_err(|e| format!("StoreAsync: {e}"))?
+        .get()
+        .map_err(|e| format!("StoreAsync.get: {e}"))?;
+    let _ = writer.DetachStream();
+    stream.Seek(0).map_err(|e| format!("Seek(0): {e}"))?;
 
-        let mut ptr = std::ptr::null_mut();
-        let mut cap = 0u32;
-        unsafe {
-            interop
-                .GetBuffer(&mut ptr, &mut cap)
-                .map_err(|e| format!("GetBuffer failed: {e}"))?;
-            let slice = std::slice::from_raw_parts_mut(ptr, cap as usize);
-            let copy_len = rgba.len().min(slice.len());
-            slice[..copy_len].copy_from_slice(&rgba[..copy_len]);
-        }
+    let ras: IRandomAccessStream = stream
+        .cast()
+        .map_err(|e| format!("cast IRandomAccessStream: {e}"))?;
+    let decoder = BitmapDecoder::CreateAsync(&ras)
+        .map_err(|e| format!("BitmapDecoder::CreateAsync: {e}"))?
+        .get()
+        .map_err(|e| format!("BitmapDecoder.get: {e}"))?;
+
+    decoder
+        .GetSoftwareBitmapAsync()
+        .map_err(|e| format!("GetSoftwareBitmapAsync: {e}"))?
+        .get()
+        .map_err(|e| format!("GetSoftwareBitmapAsync.get: {e}"))
+}
+
+#[cfg(windows)]
+fn windows_ocr_rgba_on_mta(
+    rgba: &[u8],
+    width: u32,
+    height: u32,
+    source_lang: &str,
+) -> Result<String, String> {
+    // Convert RGBA8 -> BGRA8 for Windows Imaging
+    let mut bgra = Vec::with_capacity(rgba.len());
+    for px in rgba.chunks_exact(4) {
+        bgra.push(px[2]);
+        bgra.push(px[1]);
+        bgra.push(px[0]);
+        bgra.push(px[3]);
     }
 
-    let engine = create_win_ocr_engine(source_lang)?;
+    let software_bitmap = match bitmap_from_bgra_buffer(&bgra, width, height) {
+        Ok(bmp) => bmp,
+        Err(_) => bitmap_via_png_decoder(rgba, width, height)?,
+    };
 
+    let engine = create_win_ocr_engine(source_lang)?;
     let op = engine
         .RecognizeAsync(&software_bitmap)
         .map_err(|e| format!("RecognizeAsync failed: {e}"))?;
@@ -181,8 +277,35 @@ pub fn windows_ocr_rgba(rgba: &[u8], width: u32, height: u32, source_lang: &str)
     Ok(text.split_whitespace().collect::<Vec<_>>().join(" "))
 }
 
+#[cfg(windows)]
+pub fn windows_ocr_rgba(
+    rgba: Vec<u8>,
+    width: u32,
+    height: u32,
+    source_lang: String,
+) -> Result<String, String> {
+    let (reply_tx, reply_rx) = mpsc::channel();
+    get_ocr_worker()
+        .send(OcrJob {
+            rgba,
+            width,
+            height,
+            source_lang,
+            reply: reply_tx,
+        })
+        .map_err(|e| format!("OCR worker send error: {e}"))?;
+    reply_rx
+        .recv()
+        .map_err(|e| format!("OCR worker recv error: {e}"))?
+}
+
 #[cfg(not(windows))]
-pub fn windows_ocr_rgba(_rgba: &[u8], _width: u32, _height: u32, _source_lang: &str) -> Result<String, String> {
+pub fn windows_ocr_rgba(
+    _rgba: Vec<u8>,
+    _width: u32,
+    _height: u32,
+    _source_lang: String,
+) -> Result<String, String> {
     Err("Windows OCR is only supported on Windows".into())
 }
 
@@ -207,12 +330,9 @@ pub async fn run_ocr(
         "openai_vision" => ocr_openai_vision(client, &rgba, width, height, cfg).await,
         _ => {
             let lang = cfg.source_lang.clone();
-            tokio::task::spawn_blocking(move || {
-                init_winrt_thread();
-                windows_ocr_rgba(&rgba, width, height, &lang)
-            })
-            .await
-            .map_err(|e| format!("OCR join error: {e}"))?
+            tokio::task::spawn_blocking(move || windows_ocr_rgba(rgba, width, height, lang))
+                .await
+                .map_err(|e| format!("OCR join error: {e}"))?
         }
     }
 }
