@@ -1,3 +1,4 @@
+mod ai_models;
 mod audio;
 mod config;
 mod ocr;

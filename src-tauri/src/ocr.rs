@@ -637,26 +637,52 @@ pub async fn run_ocr(
     exclude_rect: Option<OcrRegion>,
 ) -> Result<String, String> {
     match cfg.ocr_engine.as_str() {
-        "gemini_vision" => ocr_gemini_vision(client, &rgba, width, height, cfg).await,
-        "openai_vision" => ocr_openai_vision(client, &rgba, width, height, cfg).await,
-        _ => {
-            let lang = cfg.source_lang.clone();
-            let spatial = cfg.smart_subtitle_filter;
-            tokio::task::spawn_blocking(move || {
-                windows_ocr_rgba(
-                    rgba,
-                    width,
-                    height,
-                    lang,
-                    spatial,
-                    &scan_region,
-                    exclude_rect.as_ref(),
-                )
-            })
-            .await
-            .map_err(|e| format!("OCR join error: {e}"))?
-        }
+        "gemini_vision" => match ocr_gemini_vision(client, &rgba, width, height, cfg).await {
+            Ok(txt) => Ok(txt),
+            Err(VisionErr::Fatal(e)) => Err(e),
+            Err(VisionErr::Fallback) => {
+                run_windows_ocr_blocking(rgba, width, height, cfg, scan_region, exclude_rect).await
+            }
+        },
+        "openai_vision" => match ocr_openai_vision(client, &rgba, width, height, cfg).await {
+            Ok(txt) => Ok(txt),
+            Err(VisionErr::Fatal(e)) => Err(e),
+            Err(VisionErr::Fallback) => {
+                run_windows_ocr_blocking(rgba, width, height, cfg, scan_region, exclude_rect).await
+            }
+        },
+        _ => run_windows_ocr_blocking(rgba, width, height, cfg, scan_region, exclude_rect).await,
     }
+}
+
+enum VisionErr {
+    Fatal(String),
+    Fallback,
+}
+
+async fn run_windows_ocr_blocking(
+    rgba: Vec<u8>,
+    width: u32,
+    height: u32,
+    cfg: &AppConfig,
+    scan_region: OcrRegion,
+    exclude_rect: Option<OcrRegion>,
+) -> Result<String, String> {
+    let lang = cfg.source_lang.clone();
+    let spatial = cfg.smart_subtitle_filter;
+    tokio::task::spawn_blocking(move || {
+        windows_ocr_rgba(
+            rgba,
+            width,
+            height,
+            lang,
+            spatial,
+            &scan_region,
+            exclude_rect.as_ref(),
+        )
+    })
+    .await
+    .map_err(|e| format!("OCR join error: {e}"))?
 }
 
 async fn ocr_gemini_vision(
@@ -665,20 +691,26 @@ async fn ocr_gemini_vision(
     width: u32,
     height: u32,
     cfg: &AppConfig,
-) -> Result<String, String> {
+) -> Result<String, VisionErr> {
     let api_key = cfg.ai_api_key.trim();
     if api_key.is_empty() {
-        return Err("Thiếu Gemini API Key cho Vision OCR".into());
+        return Err(VisionErr::Fatal("Thiếu Gemini API Key cho Vision OCR".into()));
     }
-    let model = if cfg.ai_model.trim().is_empty() {
-        "gemini-2.5-flash"
-    } else {
-        cfg.ai_model.trim()
-    };
-    let b64 = encode_png_b64(rgba, width, height)?;
-    let url = format!(
-        "https://generativelanguage.googleapis.com/v1beta/models/{model}:generateContent?key={api_key}"
-    );
+    let b64 = encode_png_b64(rgba, width, height).map_err(VisionErr::Fatal)?;
+    let base_url = "https://generativelanguage.googleapis.com/v1beta";
+    let (scope, candidates) = crate::ai_models::get_candidate_models(
+        client,
+        crate::ai_models::ProviderKind::Gemini,
+        crate::ai_models::ModelCapability::Vision,
+        base_url,
+        api_key,
+        &cfg.ai_model,
+    )
+    .await;
+    if candidates.is_empty() {
+        return Err(VisionErr::Fallback);
+    }
+
     let payload = json!({
         "contents": [{
             "role": "user",
@@ -689,30 +721,46 @@ async fn ocr_gemini_vision(
         }],
         "generationConfig": { "temperature": 0.0, "maxOutputTokens": 200 }
     });
-    let resp = client
-        .post(url)
-        .json(&payload)
-        .send()
-        .await
-        .map_err(|e| format!("Gemini Vision request failed: {e}"))?;
-    let status = resp.status();
-    let val: serde_json::Value = resp
-        .json()
-        .await
-        .map_err(|e| format!("Gemini Vision parse failed: {e}"))?;
-    if !status.is_success() {
-        return Err(format!("Gemini Vision HTTP {status}: {val}"));
+
+    for model in candidates.into_iter().take(3) {
+        let url = format!("{base_url}/models/{model}:generateContent?key={api_key}");
+        let resp = match client.post(url).json(&payload).send().await {
+            Ok(r) => r,
+            Err(_) => {
+                crate::ai_models::mark_model_cooldown(
+                    &scope,
+                    &model,
+                    std::time::Duration::from_secs(30),
+                );
+                continue;
+            }
+        };
+        let status = resp.status();
+        let body = match resp.text().await {
+            Ok(b) => b,
+            Err(_) => continue,
+        };
+        if !status.is_success() {
+            if !crate::ai_models::record_failure_and_should_retry(&scope, &model, status, &body) {
+                return Err(VisionErr::Fatal(format!("Gemini Vision HTTP {status}: {body}")));
+            }
+            continue;
+        }
+        let Ok(val) = serde_json::from_str::<serde_json::Value>(&body) else {
+            continue;
+        };
+        let text = val["candidates"][0]["content"]["parts"]
+            .as_array()
+            .map(|arr| {
+                arr.iter()
+                    .filter_map(|p| p["text"].as_str())
+                    .collect::<Vec<_>>()
+                    .join("")
+            })
+            .unwrap_or_default();
+        return Ok(text.trim().to_string());
     }
-    let text = val["candidates"][0]["content"]["parts"]
-        .as_array()
-        .map(|arr| {
-            arr.iter()
-                .filter_map(|p| p["text"].as_str())
-                .collect::<Vec<_>>()
-                .join("")
-        })
-        .unwrap_or_default();
-    Ok(text.trim().to_string())
+    Err(VisionErr::Fallback)
 }
 
 async fn ocr_openai_vision(
@@ -721,54 +769,86 @@ async fn ocr_openai_vision(
     width: u32,
     height: u32,
     cfg: &AppConfig,
-) -> Result<String, String> {
+) -> Result<String, VisionErr> {
     let api_key = cfg.ai_api_key.trim();
     if api_key.is_empty() {
-        return Err("Thiếu OpenAI API Key cho Vision OCR".into());
+        return Err(VisionErr::Fatal("Thiếu OpenAI API Key cho Vision OCR".into()));
     }
     let base_url = if cfg.ai_base_url.trim().is_empty() {
         "https://api.openai.com/v1"
     } else {
         cfg.ai_base_url.trim().trim_end_matches('/')
     };
-    let model = if cfg.ai_model.trim().is_empty() {
-        "gpt-4o-mini"
+    let provider = if base_url.contains("groq.com") {
+        crate::ai_models::ProviderKind::Groq
     } else {
-        cfg.ai_model.trim()
+        crate::ai_models::ProviderKind::OpenAi
     };
-    let b64 = encode_png_b64(rgba, width, height)?;
-    let payload = json!({
-        "model": model,
-        "temperature": 0.0,
-        "max_tokens": 200,
-        "messages": [{
-            "role": "user",
-            "content": [
-                { "type": "text", "text": "Read ONLY the subtitle or dialogue text in this game screenshot crop. Reply with the exact text only, or empty string if none." },
-                { "type": "image_url", "image_url": { "url": format!("data:image/png;base64,{b64}") } }
-            ]
-        }]
-    });
-    let resp = client
-        .post(format!("{base_url}/chat/completions"))
-        .bearer_auth(api_key)
-        .json(&payload)
-        .send()
-        .await
-        .map_err(|e| format!("OpenAI Vision request failed: {e}"))?;
-    let status = resp.status();
-    let val: serde_json::Value = resp
-        .json()
-        .await
-        .map_err(|e| format!("OpenAI Vision parse failed: {e}"))?;
-    if !status.is_success() {
-        return Err(format!("OpenAI Vision HTTP {status}: {val}"));
+    let b64 = encode_png_b64(rgba, width, height).map_err(VisionErr::Fatal)?;
+    let (scope, candidates) = crate::ai_models::get_candidate_models(
+        client,
+        provider,
+        crate::ai_models::ModelCapability::Vision,
+        base_url,
+        api_key,
+        &cfg.ai_model,
+    )
+    .await;
+    if candidates.is_empty() {
+        return Err(VisionErr::Fallback);
     }
-    Ok(val["choices"][0]["message"]["content"]
-        .as_str()
-        .unwrap_or("")
-        .trim()
-        .to_string())
+
+    for model in candidates.into_iter().take(3) {
+        let payload = json!({
+            "model": model,
+            "temperature": 0.0,
+            "max_tokens": 200,
+            "messages": [{
+                "role": "user",
+                "content": [
+                    { "type": "text", "text": "Read ONLY the subtitle or dialogue text in this game screenshot crop. Reply with the exact text only, or empty string if none." },
+                    { "type": "image_url", "image_url": { "url": format!("data:image/png;base64,{b64}") } }
+                ]
+            }]
+        });
+        let resp = match client
+            .post(format!("{base_url}/chat/completions"))
+            .bearer_auth(api_key)
+            .json(&payload)
+            .send()
+            .await
+        {
+            Ok(r) => r,
+            Err(_) => {
+                crate::ai_models::mark_model_cooldown(
+                    &scope,
+                    &model,
+                    std::time::Duration::from_secs(30),
+                );
+                continue;
+            }
+        };
+        let status = resp.status();
+        let body = match resp.text().await {
+            Ok(b) => b,
+            Err(_) => continue,
+        };
+        if !status.is_success() {
+            if !crate::ai_models::record_failure_and_should_retry(&scope, &model, status, &body) {
+                return Err(VisionErr::Fatal(format!("OpenAI Vision HTTP {status}: {body}")));
+            }
+            continue;
+        }
+        let Ok(val) = serde_json::from_str::<serde_json::Value>(&body) else {
+            continue;
+        };
+        return Ok(val["choices"][0]["message"]["content"]
+            .as_str()
+            .unwrap_or("")
+            .trim()
+            .to_string());
+    }
+    Err(VisionErr::Fallback)
 }
 
 #[cfg(test)]

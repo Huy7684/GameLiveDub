@@ -233,14 +233,19 @@ async fn transcribe_gemini_audio(
     }
     let wav = pcm16_to_wav_bytes(samples, 16_000)?;
     let b64 = B64.encode(&wav);
-    let model = if cfg.ai_model.trim().is_empty() {
-        "gemini-2.5-flash"
-    } else {
-        cfg.ai_model.trim()
-    };
-    let url = format!(
-        "https://generativelanguage.googleapis.com/v1beta/models/{model}:generateContent?key={key}"
-    );
+    let base_url = "https://generativelanguage.googleapis.com/v1beta";
+    let (scope, candidates) = crate::ai_models::get_candidate_models(
+        client,
+        crate::ai_models::ProviderKind::Gemini,
+        crate::ai_models::ModelCapability::Audio,
+        base_url,
+        key,
+        &cfg.ai_model,
+    )
+    .await;
+    if candidates.is_empty() {
+        return Err("Tất cả model Gemini Audio đang hết quota tạm thời".into());
+    }
     let payload = json!({
         "contents": [{
             "role": "user",
@@ -251,30 +256,51 @@ async fn transcribe_gemini_audio(
         }],
         "generationConfig": { "temperature": 0.0, "maxOutputTokens": 256 }
     });
-    let resp = client
-        .post(url)
-        .json(&payload)
-        .send()
-        .await
-        .map_err(|e| format!("Gemini Audio request error: {e}"))?;
-    let status = resp.status();
-    let val: serde_json::Value = resp
-        .json()
-        .await
-        .map_err(|e| format!("Gemini Audio parse error: {e}"))?;
-    if !status.is_success() {
-        return Err(format!("Gemini Audio HTTP {status}: {val}"));
+
+    let mut last_err = String::from("Gemini Audio failed");
+    for model in candidates.into_iter().take(4) {
+        let url = format!("{base_url}/models/{model}:generateContent?key={key}");
+        let resp = match client.post(url).json(&payload).send().await {
+            Ok(r) => r,
+            Err(e) => {
+                crate::ai_models::mark_model_cooldown(
+                    &scope,
+                    &model,
+                    std::time::Duration::from_secs(30),
+                );
+                last_err = format!("Gemini Audio request error: {e}");
+                continue;
+            }
+        };
+        let status = resp.status();
+        let body = match resp.text().await {
+            Ok(b) => b,
+            Err(e) => {
+                last_err = format!("Gemini Audio read error: {e}");
+                continue;
+            }
+        };
+        if !status.is_success() {
+            last_err = format!("Gemini Audio HTTP {status}: {body}");
+            if !crate::ai_models::record_failure_and_should_retry(&scope, &model, status, &body) {
+                return Err(last_err);
+            }
+            continue;
+        }
+        let val: serde_json::Value =
+            serde_json::from_str(&body).map_err(|e| format!("Gemini Audio parse error: {e}"))?;
+        let text = val["candidates"][0]["content"]["parts"]
+            .as_array()
+            .map(|arr| {
+                arr.iter()
+                    .filter_map(|p| p["text"].as_str())
+                    .collect::<Vec<_>>()
+                    .join("")
+            })
+            .unwrap_or_default();
+        return Ok(text.trim().to_string());
     }
-    let text = val["candidates"][0]["content"]["parts"]
-        .as_array()
-        .map(|arr| {
-            arr.iter()
-                .filter_map(|p| p["text"].as_str())
-                .collect::<Vec<_>>()
-                .join("")
-        })
-        .unwrap_or_default();
-    Ok(text.trim().to_string())
+    Err(last_err)
 }
 
 #[cfg(test)]

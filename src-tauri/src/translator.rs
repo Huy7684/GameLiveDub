@@ -1,8 +1,34 @@
+use crate::ai_models::{
+    get_candidate_models, mark_model_cooldown, record_failure_and_should_retry, ModelCapability,
+    ProviderKind,
+};
 use crate::config::AppConfig;
 use parking_lot::Mutex;
 use reqwest::Client;
 use serde_json::json;
 use std::collections::{HashMap, VecDeque};
+use std::time::Duration;
+
+const GEMINI_BASE_URL: &str = "https://generativelanguage.googleapis.com/v1beta";
+
+enum AiTranslateErr {
+    Fatal(String),
+    Fallback(String),
+}
+
+fn strip_think_tags(s: &str) -> String {
+    let mut cur = s.trim().to_string();
+    while let Some(start) = cur.find("<think>") {
+        if let Some(end_rel) = cur[start..].find("</think>") {
+            let end = start + end_rel + "</think>".len();
+            cur.replace_range(start..end, "");
+        } else {
+            cur.truncate(start);
+            break;
+        }
+    }
+    cur.trim().to_string()
+}
 
 pub fn parse_glossary(raw: &str) -> Vec<(String, String)> {
     raw.lines()
@@ -187,37 +213,51 @@ impl TranslatorEngine {
             return Ok(hit);
         }
 
-        let translated = match cfg.translator_engine.as_str() {
-            "gemini" => self.translate_gemini(client, input, cfg).await?,
-            "openai" | "groq" => self.translate_openai_compat(client, input, cfg).await?,
-            "ollama" => self.translate_ollama(client, input, cfg).await?,
-            _ => {
-                let raw = self.translate_free_cascade(client, input, src, dst).await?;
-                let pairs = parse_glossary(&cfg.glossary);
-                if pairs.is_empty() {
-                    raw
-                } else {
-                    apply_glossary(&raw, &pairs)
+        let (translated, used_free_fallback) = match cfg.translator_engine.as_str() {
+            "gemini" => match self.translate_gemini(client, input, cfg).await {
+                Ok(s) => (s, false),
+                Err(AiTranslateErr::Fatal(e)) => return Err(e),
+                Err(AiTranslateErr::Fallback(_)) => {
+                    (self.translate_free_with_glossary(client, input, src, dst, cfg).await?, true)
                 }
-            }
+            },
+            "openai" | "groq" => match self.translate_openai_compat(client, input, cfg).await {
+                Ok(s) => (s, false),
+                Err(AiTranslateErr::Fatal(e)) => return Err(e),
+                Err(AiTranslateErr::Fallback(_)) => {
+                    (self.translate_free_with_glossary(client, input, src, dst, cfg).await?, true)
+                }
+            },
+            "ollama" => match self.translate_ollama(client, input, cfg).await {
+                Ok(s) => (s, false),
+                Err(AiTranslateErr::Fatal(e)) => return Err(e),
+                Err(AiTranslateErr::Fallback(_)) => {
+                    (self.translate_free_with_glossary(client, input, src, dst, cfg).await?, true)
+                }
+            },
+            _ => (self.translate_free_with_glossary(client, input, src, dst, cfg).await?, false),
         };
 
         let cleaned = unescape_html_entities(translated.trim()).trim().to_string();
-        let cleaned = if dst.eq_ignore_ascii_case("vi") && cfg.translator_engine == "google_free" {
+        let cleaned = if dst.eq_ignore_ascii_case("vi")
+            && (cfg.translator_engine == "google_free" || used_free_fallback)
+        {
             polish_spoken_vietnamese(input, &cleaned)
         } else {
             cleaned
         };
         if !cleaned.is_empty() {
-            let mut cache = self.cache.lock();
-            let mut order = self.cache_order.lock();
-            if cache.len() >= 256 {
-                if let Some(old_k) = order.pop_front() {
-                    cache.remove(&old_k);
+            if !used_free_fallback {
+                let mut cache = self.cache.lock();
+                let mut order = self.cache_order.lock();
+                if cache.len() >= 256 {
+                    if let Some(old_k) = order.pop_front() {
+                        cache.remove(&old_k);
+                    }
                 }
+                cache.insert(key.clone(), cleaned.clone());
+                order.push_back(key);
             }
-            cache.insert(key.clone(), cleaned.clone());
-            order.push_back(key);
 
             let mut hist = self.history.lock();
             if hist.len() >= 5 {
@@ -226,6 +266,23 @@ impl TranslatorEngine {
             hist.push_back((text.to_string(), cleaned.clone()));
         }
         Ok(cleaned)
+    }
+
+    async fn translate_free_with_glossary(
+        &self,
+        client: &Client,
+        input: &str,
+        src: &str,
+        dst: &str,
+        cfg: &AppConfig,
+    ) -> Result<String, String> {
+        let raw = self.translate_free_cascade(client, input, src, dst).await?;
+        let pairs = parse_glossary(&cfg.glossary);
+        if pairs.is_empty() {
+            Ok(raw)
+        } else {
+            Ok(apply_glossary(&raw, &pairs))
+        }
     }
 
     async fn translate_free_cascade(
@@ -427,55 +484,81 @@ impl TranslatorEngine {
         client: &Client,
         text: &str,
         cfg: &AppConfig,
-    ) -> Result<String, String> {
+    ) -> Result<String, AiTranslateErr> {
         let key = cfg.ai_api_key.trim();
         if key.is_empty() {
-            return Err("Thiếu Gemini API Key".into());
+            return Err(AiTranslateErr::Fatal("Thiếu Gemini API Key".into()));
         }
-        let model = if cfg.ai_model.trim().is_empty() {
-            "gemini-2.5-flash"
-        } else {
-            cfg.ai_model.trim()
-        };
+        let (scope, candidates) = get_candidate_models(
+            client,
+            ProviderKind::Gemini,
+            ModelCapability::Text,
+            GEMINI_BASE_URL,
+            key,
+            &cfg.ai_model,
+        )
+        .await;
+        if candidates.is_empty() {
+            return Err(AiTranslateErr::Fallback(
+                "Tất cả model Gemini đang hết quota tạm thời".into(),
+            ));
+        }
+
         let (sys, user) = self.build_llm_prompt(text, cfg);
-        let url = format!(
-            "https://generativelanguage.googleapis.com/v1beta/models/{model}:generateContent?key={key}"
-        );
-        let mut gen_cfg = json!({ "temperature": 0.2, "maxOutputTokens": 256 });
-        if model.contains("2.5") {
-            gen_cfg["thinkingConfig"] = json!({ "thinkingBudget": 0 });
+        let mut last_err = String::from("Gemini Translate failed");
+        for model in candidates.into_iter().take(4) {
+            let url = format!("{GEMINI_BASE_URL}/models/{model}:generateContent?key={key}");
+            let mut gen_cfg = json!({ "temperature": 0.2, "maxOutputTokens": 256 });
+            if model.contains("2.5") && !model.contains("pro") {
+                gen_cfg["thinkingConfig"] = json!({ "thinkingBudget": 0 });
+            }
+            let payload = json!({
+                "system_instruction": { "parts": [{ "text": sys }] },
+                "contents": [{ "role": "user", "parts": [{ "text": user }] }],
+                "generationConfig": gen_cfg
+            });
+            let resp = match client.post(url).json(&payload).send().await {
+                Ok(r) => r,
+                Err(e) => {
+                    mark_model_cooldown(&scope, &model, Duration::from_secs(30));
+                    last_err = format!("Gemini Translate error: {e}");
+                    continue;
+                }
+            };
+            let status = resp.status();
+            let body = match resp.text().await {
+                Ok(b) => b,
+                Err(e) => {
+                    last_err = format!("Gemini read error: {e}");
+                    continue;
+                }
+            };
+            if !status.is_success() {
+                last_err = format!("Gemini HTTP {status}: {body}");
+                if !record_failure_and_should_retry(&scope, &model, status, &body) {
+                    return Err(AiTranslateErr::Fatal(last_err));
+                }
+                continue;
+            }
+            let Ok(val) = serde_json::from_str::<serde_json::Value>(&body) else {
+                last_err = "Gemini parse error".into();
+                continue;
+            };
+            let out = val["candidates"][0]["content"]["parts"]
+                .as_array()
+                .map(|arr| {
+                    arr.iter()
+                        .filter_map(|p| p["text"].as_str())
+                        .collect::<Vec<_>>()
+                        .join("")
+                })
+                .unwrap_or_default();
+            let clean = strip_think_tags(&out);
+            if !clean.is_empty() {
+                return Ok(clean);
+            }
         }
-        let payload = json!({
-            "system_instruction": { "parts": [{ "text": sys }] },
-            "contents": [{ "role": "user", "parts": [{ "text": user }] }],
-            "generationConfig": gen_cfg
-        });
-        let resp = client
-            .post(url)
-            .json(&payload)
-            .send()
-            .await
-            .map_err(|e| format!("Gemini Translate error: {e}"))?;
-        let status = resp.status();
-        let body = resp
-            .text()
-            .await
-            .map_err(|e| format!("Gemini read error: {e}"))?;
-        if !status.is_success() {
-            return Err(format!("Gemini HTTP {status}: {body}"));
-        }
-        let val: serde_json::Value =
-            serde_json::from_str(&body).map_err(|e| format!("Gemini parse error: {e}"))?;
-        let out = val["candidates"][0]["content"]["parts"]
-            .as_array()
-            .map(|arr| {
-                arr.iter()
-                    .filter_map(|p| p["text"].as_str())
-                    .collect::<Vec<_>>()
-                    .join("")
-            })
-            .unwrap_or_default();
-        Ok(out)
+        Err(AiTranslateErr::Fallback(last_err))
     }
 
     async fn translate_openai_compat(
@@ -483,61 +566,103 @@ impl TranslatorEngine {
         client: &Client,
         text: &str,
         cfg: &AppConfig,
-    ) -> Result<String, String> {
+    ) -> Result<String, AiTranslateErr> {
         let key = cfg.ai_api_key.trim();
         if key.is_empty() {
-            return Err(format!("Thiếu API Key cho {}", cfg.translator_engine));
+            return Err(AiTranslateErr::Fatal(format!(
+                "Thiếu API Key cho {}",
+                cfg.translator_engine
+            )));
         }
-        let (default_url, default_model) = if cfg.translator_engine == "groq" {
-            ("https://api.groq.com/openai/v1", "openai/gpt-oss-20b")
+        let is_groq = cfg.translator_engine == "groq";
+        let default_url = if is_groq {
+            "https://api.groq.com/openai/v1"
         } else {
-            ("https://api.openai.com/v1", "gpt-4o-mini")
+            "https://api.openai.com/v1"
         };
         let base_url = if cfg.ai_base_url.trim().is_empty() {
             default_url
         } else {
             cfg.ai_base_url.trim().trim_end_matches('/')
         };
-        let model = if cfg.ai_model.trim().is_empty() {
-            default_model
+        let provider = if is_groq || base_url.contains("groq.com") {
+            ProviderKind::Groq
         } else {
-            cfg.ai_model.trim()
+            ProviderKind::OpenAi
         };
 
+        let (scope, candidates) = get_candidate_models(
+            client,
+            provider,
+            ModelCapability::Text,
+            base_url,
+            key,
+            &cfg.ai_model,
+        )
+        .await;
+        if candidates.is_empty() {
+            return Err(AiTranslateErr::Fallback(
+                "Tất cả model AI đang hết quota tạm thời".into(),
+            ));
+        }
+
         let (sys, user) = self.build_llm_prompt(text, cfg);
-        let mut payload = json!({
-            "model": model,
-            "temperature": 0.2,
-            "max_tokens": 256,
-            "messages": [
-                { "role": "system", "content": sys },
-                { "role": "user", "content": user }
-            ]
-        });
-        if model.contains("gpt-oss") {
-            payload["reasoning_effort"] = json!("low");
+        let mut last_err = String::from("LLM Translate failed");
+        for model in candidates.into_iter().take(4) {
+            let mut payload = json!({
+                "model": model,
+                "temperature": 0.2,
+                "max_tokens": 256,
+                "messages": [
+                    { "role": "system", "content": sys },
+                    { "role": "user", "content": user }
+                ]
+            });
+            if model.contains("gpt-oss") {
+                payload["reasoning_effort"] = json!("low");
+            }
+            let resp = match client
+                .post(format!("{base_url}/chat/completions"))
+                .bearer_auth(key)
+                .json(&payload)
+                .send()
+                .await
+            {
+                Ok(r) => r,
+                Err(e) => {
+                    mark_model_cooldown(&scope, &model, Duration::from_secs(30));
+                    last_err = format!("LLM request error: {e}");
+                    continue;
+                }
+            };
+            let status = resp.status();
+            let body = match resp.text().await {
+                Ok(b) => b,
+                Err(e) => {
+                    last_err = format!("LLM read error: {e}");
+                    continue;
+                }
+            };
+            if !status.is_success() {
+                last_err = format!("LLM HTTP {status}: {body}");
+                if !record_failure_and_should_retry(&scope, &model, status, &body) {
+                    return Err(AiTranslateErr::Fatal(last_err));
+                }
+                continue;
+            }
+            let Ok(val) = serde_json::from_str::<serde_json::Value>(&body) else {
+                last_err = "LLM parse error".into();
+                continue;
+            };
+            let out = val["choices"][0]["message"]["content"]
+                .as_str()
+                .unwrap_or("");
+            let clean = strip_think_tags(out);
+            if !clean.is_empty() {
+                return Ok(clean);
+            }
         }
-        let resp = client
-            .post(format!("{base_url}/chat/completions"))
-            .bearer_auth(key)
-            .json(&payload)
-            .send()
-            .await
-            .map_err(|e| format!("LLM request error: {e}"))?;
-        let status = resp.status();
-        let body = resp
-            .text()
-            .await
-            .map_err(|e| format!("LLM read error: {e}"))?;
-        if !status.is_success() {
-            return Err(format!("LLM HTTP {status}: {body}"));
-        }
-        let val: serde_json::Value =
-            serde_json::from_str(&body).map_err(|e| format!("LLM parse error: {e}"))?;
-        Ok(val["choices"][0]["message"]["content"]
-            .as_str()
-            .unwrap_or("")
-            .to_string())
+        Err(AiTranslateErr::Fallback(last_err))
     }
 
     async fn translate_ollama(
@@ -545,46 +670,71 @@ impl TranslatorEngine {
         client: &Client,
         text: &str,
         cfg: &AppConfig,
-    ) -> Result<String, String> {
+    ) -> Result<String, AiTranslateErr> {
         let base_url = if cfg.ai_base_url.trim().is_empty() {
             "http://localhost:11434"
         } else {
             cfg.ai_base_url.trim().trim_end_matches('/')
         };
-        let model = if cfg.ai_model.trim().is_empty() {
-            "qwen2.5:7b"
-        } else {
-            cfg.ai_model.trim()
-        };
-        let (sys, user) = self.build_llm_prompt(text, cfg);
-        let payload = json!({
-            "model": model,
-            "stream": false,
-            "messages": [
-                { "role": "system", "content": sys },
-                { "role": "user", "content": user }
-            ]
-        });
-        let resp = client
-            .post(format!("{base_url}/api/chat"))
-            .json(&payload)
-            .send()
-            .await
-            .map_err(|e| format!("Ollama error: {e}"))?;
-        let status = resp.status();
-        let body = resp
-            .text()
-            .await
-            .map_err(|e| format!("Ollama read error: {e}"))?;
-        if !status.is_success() {
-            return Err(format!("Ollama HTTP {status}: {body}"));
+        let (scope, candidates) = get_candidate_models(
+            client,
+            ProviderKind::Ollama,
+            ModelCapability::Text,
+            base_url,
+            "",
+            &cfg.ai_model,
+        )
+        .await;
+        if candidates.is_empty() {
+            return Err(AiTranslateErr::Fallback("Ollama không sẵn sàng".into()));
         }
-        let val: serde_json::Value =
-            serde_json::from_str(&body).map_err(|e| format!("Ollama parse error: {e}"))?;
-        Ok(val["message"]["content"]
-            .as_str()
-            .unwrap_or("")
-            .to_string())
+        let (sys, user) = self.build_llm_prompt(text, cfg);
+        let mut last_err = String::from("Ollama error");
+        for model in candidates.into_iter().take(2) {
+            let payload = json!({
+                "model": model,
+                "stream": false,
+                "messages": [
+                    { "role": "system", "content": sys },
+                    { "role": "user", "content": user }
+                ]
+            });
+            let resp = match client
+                .post(format!("{base_url}/api/chat"))
+                .json(&payload)
+                .send()
+                .await
+            {
+                Ok(r) => r,
+                Err(e) => {
+                    mark_model_cooldown(&scope, &model, Duration::from_secs(30));
+                    last_err = format!("Ollama error: {e}");
+                    continue;
+                }
+            };
+            let status = resp.status();
+            let body = match resp.text().await {
+                Ok(b) => b,
+                Err(e) => {
+                    last_err = format!("Ollama read error: {e}");
+                    continue;
+                }
+            };
+            if !status.is_success() {
+                last_err = format!("Ollama HTTP {status}: {body}");
+                let _ = record_failure_and_should_retry(&scope, &model, status, &body);
+                continue;
+            }
+            let Ok(val) = serde_json::from_str::<serde_json::Value>(&body) else {
+                continue;
+            };
+            let out = val["message"]["content"].as_str().unwrap_or("");
+            let clean = strip_think_tags(out);
+            if !clean.is_empty() {
+                return Ok(clean);
+            }
+        }
+        Err(AiTranslateErr::Fallback(last_err))
     }
 }
 
@@ -608,5 +758,11 @@ mod tests {
 
         let auto_det = serde_json::json!([["Xin chào", "en"]]);
         assert_eq!(parse_clients5_json(&auto_det), "Xin chào");
+    }
+
+    #[test]
+    fn strip_think_removes_reasoning_block() {
+        let raw = "<think>analyze line</think>\nCẩn thận phía trước!";
+        assert_eq!(strip_think_tags(raw), "Cẩn thận phía trước!");
     }
 }
