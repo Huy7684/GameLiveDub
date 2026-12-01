@@ -213,8 +213,8 @@ mod tests {
     #[test]
     fn fixes_common_ocr_i_as_l_glitches() {
         assert_eq!(
-            fix_ocr_english_glitches("l'm sure lt's fine, | know."),
-            "I'm sure It's fine, I know."
+            fix_ocr_english_glitches("l'm sure lt's fine, | know. Lt's go."),
+            "I'm sure it's fine, I know. It's go."
         );
     }
 }
