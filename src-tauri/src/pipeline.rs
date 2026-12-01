@@ -176,10 +176,10 @@ impl PipelineManager {
                             };
 
                             if diff >= cfg.ocr_diff_threshold || row_diff >= 6.5 {
-                                // Only wait briefly (~85ms) when subtle diff suggests a fade-in;
+                                // Wait ~140ms when subtle diff suggests a fade-in so text becomes opaque;
                                 // crisp dialogue switches (diff >= 7.5) run with 0ms settle lag.
                                 let (w, h, rgba, luma) = if diff < 7.5 && row_diff < 18.0 {
-                                    tokio::time::sleep(Duration::from_millis(85)).await;
+                                    tokio::time::sleep(Duration::from_millis(140)).await;
                                     if stop_flag.load(Ordering::Relaxed) {
                                         break;
                                     }

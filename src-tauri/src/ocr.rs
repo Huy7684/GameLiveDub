@@ -386,6 +386,23 @@ fn create_win_ocr_engine(source_lang: &str) -> Result<windows::Media::Ocr::OcrEn
                 }
             }
         }
+        // Try any installed dialect sharing the same primary language prefix (e.g. en-GB for "en")
+        let prefix = t.split('-').next().unwrap_or(t).to_ascii_lowercase();
+        if let Ok(langs) = OcrEngine::AvailableRecognizerLanguages() {
+            for avail in &langs {
+                if let Ok(tag_hs) = avail.LanguageTag() {
+                    let avail_tag = tag_hs.to_string_lossy().to_ascii_lowercase();
+                    if avail_tag == prefix || avail_tag.starts_with(&format!("{prefix}-")) {
+                        if let Ok(eng) = OcrEngine::TryCreateFromLanguage(&avail) {
+                            return Ok(eng);
+                        }
+                    }
+                }
+            }
+        }
+        return Err(format!(
+            "Windows chưa cài gói OCR cho '{source_lang}' ({t}). Hãy cài Language Pack trong Windows Settings hoặc đổi OCR sang Gemini Vision."
+        ));
     }
 
     if let Ok(eng) = OcrEngine::TryCreateFromUserProfileLanguages() {
@@ -597,6 +614,99 @@ pub fn windows_ocr_lines(
     Err("Windows OCR is only supported on Windows".into())
 }
 
+/// Crops `(crop_x, crop_y, crop_w, crop_h)` from `rgba` and upscales it cleanly with
+/// bilinear interpolation + mild contrast sharpen so Windows OCR reads small game fonts accurately.
+pub fn crop_and_upscale_sharpen_rgba(
+    rgba: &[u8],
+    width: u32,
+    height: u32,
+    crop_x: u32,
+    crop_y: u32,
+    crop_w: u32,
+    crop_h: u32,
+    scale: f32,
+) -> Option<(u32, u32, Vec<u8>)> {
+    if width == 0 || height == 0 || rgba.len() < (width as usize) * (height as usize) * 4 {
+        return None;
+    }
+    let cx0 = crop_x.min(width - 1);
+    let cy0 = crop_y.min(height - 1);
+    let cw = crop_w.max(1).min(width - cx0);
+    let ch = crop_h.max(1).min(height - cy0);
+
+    let s = scale.clamp(1.0, 3.0);
+    let out_w = ((cw as f32 * s).round() as u32).clamp(1, 2600);
+    let out_h = ((ch as f32 * s).round() as u32).clamp(1, 900);
+
+    let mut upscaled = vec![255u8; (out_w as usize) * (out_h as usize) * 4];
+    let stride = (width as usize) * 4;
+    let inv_scale_x = cw as f32 / out_w as f32;
+    let inv_scale_y = ch as f32 / out_h as f32;
+
+    for oy in 0..out_h {
+        let sy = (cy0 as f32) + (oy as f32 + 0.5) * inv_scale_y - 0.5;
+        let y0 = (sy.floor() as i32).clamp(0, (height - 1) as i32) as usize;
+        let y1 = (y0 + 1).min((height - 1) as usize);
+        let fy = (sy - y0 as f32).clamp(0.0, 1.0);
+        let wy0 = 1.0 - fy;
+
+        for ox in 0..out_w {
+            let sx = (cx0 as f32) + (ox as f32 + 0.5) * inv_scale_x - 0.5;
+            let x0 = (sx.floor() as i32).clamp(0, (width - 1) as i32) as usize;
+            let x1 = (x0 + 1).min((width - 1) as usize);
+            let fx = (sx - x0 as f32).clamp(0.0, 1.0);
+            let wx0 = 1.0 - fx;
+
+            let i00 = y0 * stride + x0 * 4;
+            let i10 = y0 * stride + x1 * 4;
+            let i01 = y1 * stride + x0 * 4;
+            let i11 = y1 * stride + x1 * 4;
+
+            let dst = ((oy as usize) * (out_w as usize) + (ox as usize)) * 4;
+            for c in 0..3 {
+                let top = rgba[i00 + c] as f32 * wx0 + rgba[i10 + c] as f32 * fx;
+                let bot = rgba[i01 + c] as f32 * wx0 + rgba[i11 + c] as f32 * fx;
+                upscaled[dst + c] = (top * wy0 + bot * fy).round().clamp(0.0, 255.0) as u8;
+            }
+            upscaled[dst + 3] = 255;
+        }
+    }
+
+    // Mild 3x3 unsharp mask on interior pixels to crisp up thin subtitle strokes
+    if out_w >= 4 && out_h >= 4 {
+        let copy = upscaled.clone();
+        let ostride = (out_w as usize) * 4;
+        for y in 1..(out_h as usize - 1) {
+            for x in 1..(out_w as usize - 1) {
+                let idx = y * ostride + x * 4;
+                for c in 0..3 {
+                    let center = copy[idx + c] as i32;
+                    let cross = (copy[idx - 4 + c] as i32
+                        + copy[idx + 4 + c] as i32
+                        + copy[idx - ostride + c] as i32
+                        + copy[idx + ostride + c] as i32)
+                        >> 2;
+                    let sharp = center + ((center - cross) * 2) / 5;
+                    upscaled[idx + c] = sharp.clamp(0, 255) as u8;
+                }
+            }
+        }
+    }
+
+    Some((out_w, out_h, upscaled))
+}
+
+fn join_ocr_lines<'a>(lines: impl IntoIterator<Item = &'a OcrLineBox>) -> String {
+    lines
+        .into_iter()
+        .map(|l| l.text.trim())
+        .collect::<Vec<_>>()
+        .join(" ")
+        .split_whitespace()
+        .collect::<Vec<_>>()
+        .join(" ")
+}
+
 pub fn windows_ocr_rgba(
     rgba: Vec<u8>,
     width: u32,
@@ -606,16 +716,82 @@ pub fn windows_ocr_rgba(
     scan_region: &OcrRegion,
     exclude_rect: Option<&OcrRegion>,
 ) -> Result<String, String> {
-    let lines = windows_ocr_lines(rgba, width, height, source_lang)?;
+    // If user selected a compact custom box (< 900px wide & < 260px tall), upscale it immediately before Pass 1
+    let (pass1_w, pass1_h, pass1_rgba, scale_used) = if width < 900 && height < 260 {
+        if let Some((uw, uh, up)) =
+            crop_and_upscale_sharpen_rgba(&rgba, width, height, 0, 0, width, height, 2.0)
+        {
+            let sx = uw as f32 / (width.max(1) as f32);
+            (uw, uh, up, sx)
+        } else {
+            (width, height, rgba.clone(), 1.0)
+        }
+    } else {
+        (width, height, rgba.clone(), 1.0)
+    };
+
+    let raw_lines = windows_ocr_lines(pass1_rgba, pass1_w, pass1_h, source_lang.clone())?;
+    let lines: Vec<OcrLineBox> = if scale_used > 1.01 {
+        raw_lines
+            .into_iter()
+            .map(|mut l| {
+                l.x /= scale_used;
+                l.y /= scale_used;
+                l.width /= scale_used;
+                l.height /= scale_used;
+                l
+            })
+            .collect()
+    } else {
+        raw_lines
+    };
     let kept = select_subtitle_lines(&lines, scan_region, spatial_filter, exclude_rect);
-    Ok(kept
-        .into_iter()
-        .map(|l| l.text.trim())
-        .collect::<Vec<_>>()
-        .join(" ")
-        .split_whitespace()
-        .collect::<Vec<_>>()
-        .join(" "))
+    let pass1_text = join_ocr_lines(kept.iter().copied());
+    if kept.is_empty() {
+        return Ok(pass1_text);
+    }
+
+    // Pass 2: if subtitles were read at small pixel height (< 44px) inside a larger capture frame,
+    // tightly crop around the detected subtitle cluster, upscale 2.5x + sharpen, and re-OCR.
+    let avg_h = kept.iter().map(|l| l.height).sum::<f32>() / (kept.len() as f32);
+    if width >= 900 && avg_h > 0.0 && avg_h < 44.0 {
+        let min_x = kept.iter().map(|l| l.x).fold(f32::INFINITY, f32::min);
+        let min_y = kept.iter().map(|l| l.y).fold(f32::INFINITY, f32::min);
+        let max_r = kept
+            .iter()
+            .map(|l| l.x + l.width)
+            .fold(0.0f32, f32::max);
+        let max_b = kept
+            .iter()
+            .map(|l| l.y + l.height)
+            .fold(0.0f32, f32::max);
+
+        let pad_x = 48.0f32;
+        let pad_y = 22.0f32;
+        let cx = ((min_x - pad_x).max(0.0) as u32).min(width.saturating_sub(1));
+        let cy = ((min_y - pad_y).max(0.0) as u32).min(height.saturating_sub(1));
+        let cr = ((max_r + pad_x).min(width as f32) as u32).clamp(cx + 1, width.max(1));
+        let cb = ((max_b + pad_y).min(height as f32) as u32).clamp(cy + 1, height.max(1));
+        let cw = cr - cx;
+        let ch = cb - cy;
+
+        let target_scale = (56.0 / avg_h).clamp(2.0, 2.8);
+        if let Some((uw, uh, strip)) =
+            crop_and_upscale_sharpen_rgba(&rgba, width, height, cx, cy, cw, ch, target_scale)
+        {
+            if let Ok(mut pass2_lines) = windows_ocr_lines(strip, uw, uh, source_lang) {
+                pass2_lines.sort_by(|a, b| a.y.total_cmp(&b.y));
+                let pass2_text = join_ocr_lines(pass2_lines.iter());
+                let p1_alpha = pass1_text.chars().filter(|c| c.is_alphanumeric()).count();
+                let p2_alpha = pass2_text.chars().filter(|c| c.is_alphanumeric()).count();
+                if p2_alpha >= (p1_alpha * 3) / 4 && !pass2_text.is_empty() {
+                    return Ok(pass2_text);
+                }
+            }
+        }
+    }
+
+    Ok(pass1_text)
 }
 
 fn encode_png_b64(rgba: &[u8], width: u32, height: u32) -> Result<String, String> {
@@ -1012,5 +1188,15 @@ mod tests {
         assert!(fitted.height < scan.height);
         assert!(fitted.top > scan.top);
         assert!(sample.contains("Wait"));
+    }
+
+    #[test]
+    fn crop_and_upscale_sharpen_produces_expected_dimensions() {
+        let rgba = vec![200u8; 40 * 20 * 4];
+        let (uw, uh, out) =
+            crop_and_upscale_sharpen_rgba(&rgba, 40, 20, 5, 4, 20, 10, 2.5).unwrap();
+        assert_eq!(uw, 50);
+        assert_eq!(uh, 25);
+        assert_eq!(out.len(), 50 * 25 * 4);
     }
 }

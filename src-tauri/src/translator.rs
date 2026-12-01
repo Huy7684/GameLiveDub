@@ -441,8 +441,11 @@ impl TranslatorEngine {
     fn build_llm_prompt(&self, text: &str, cfg: &AppConfig) -> (String, String) {
         let mut sys = format!(
             "You are a live video game dialogue translator & dubbing script writer. \
-            Translate from {} to {}. Output ONLY the natural, concise spoken translation \
-            suitable for live voice dubbing. No quotes, notes, or markdown.",
+            Translate from {} to {}. Input text comes from real-time game screen OCR or speech \
+            recognition and may contain minor character glitches (e.g. l/I/1, 0/O, rn/m, broken \
+            diacritics, or dropped letters). Silently infer the intended words from game context \
+            first—do NOT translate OCR typos literally. Output ONLY the natural, concise spoken \
+            translation suitable for live voice dubbing. No quotes, notes, or markdown.",
             cfg.source_lang, cfg.target_lang
         );
         if !cfg.game_context.trim().is_empty() {
