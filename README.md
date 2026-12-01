@@ -1,34 +1,42 @@
 # GameLiveDub — Dịch & Lồng tiếng Game Trực tiếp cho Windows
 
-**GameLiveDub** là ứng dụng Windows viết bằng **Rust + Tauri v2 (Edge WebView2)** siêu nhẹ (~6 MB `.exe`), hỗ trợ **dịch phụ đề màn hình (Windows Native OCR / Vision)** và **nghe & lồng tiếng trực tiếp giọng nói trong game (WASAPI Loopback + TTS)**.
+**GameLiveDub** là ứng dụng Windows mã nguồn mở (MIT) viết bằng **Rust + Tauri v2 (Edge WebView2)** siêu nhẹ (~6 MB `.exe`), hỗ trợ **dịch phụ đề màn hình (Windows Native OCR / Vision)** và **nghe & lồng tiếng trực tiếp giọng nói trong game (WASAPI Loopback + TTS)**.
 
 ---
 
-## Điểm nổi bật phiên bản Rust + Tauri v2
+## Tính năng chính
 
-- **Siêu nhẹ & khởi động tức thì:** Biên dịch native bằng Rust (`LTO` + `strip`), nhúng UI trực tiếp không cần Python hay Node.js runtime.
-- **Giao diện Liquid Glass thật:** Kính mờ Acrylic nền Windows 11 kết hợp CSS `backdrop-filter: blur()`, phản quang theo con trỏ chuột, thanh trượt pill mượt và hiệu ứng nhún lò xo + gợn sóng khi bấm mọi nút.
-- **Windows Native OCR trực tiếp trong bộ nhớ (WinRT `Windows.Media.Ocr`):** Tốc độ đọc phụ đề siêu nhanh, không tốn subprocess.
-- **WASAPI Audio Loopback (`cpal`):** Bắt thẳng âm thanh game, ngắt câu thông minh (VAD), chống vọng lặp (**Echo Gate**), lồng tiếng mượt qua `rodio`.
-- **Overlay nổi Liquid Glass xuyên chuột:** Tích hợp `contentProtected` (ẩn khỏi OCR chụp màn hình để không bao giờ tự đọc lại phụ đề dịch).
+- **Windows Native OCR trực tiếp trong bộ nhớ (WinRT `Windows.Media.Ocr`):** Miễn phí, chạy offline cực nhanh, tự động phát hiện thay đổi khung hình phụ đề.
+- **Dịch & Lồng tiếng miễn phí 100% cho Screen OCR:** Dùng **Google Translate** + **Google TTS** qua `rodio`, không cần API key.
+- **Audio Loopback (`cpal` WASAPI):** Bắt thẳng âm thanh game, ngắt câu thông minh (VAD), chống vọng lặp (**Echo Gate**), hỗ trợ Groq Whisper / OpenAI Whisper / Gemini Audio.
+- **Overlay nổi xuyên chuột:** Tích hợp `contentProtected` (ẩn khỏi OCR chụp màn hình để không tự đọc lại phụ đề dịch).
 - **Phím tắt toàn cục:** `F8` Bật/Tắt • `F9` Tắt tiếng lồng tiếng • `F10` Khoanh vùng Sub OCR • `F11` Khóa/Mở khóa Overlay.
 
 ---
 
-## Cách bấm Build ra `.exe` trên GitHub Actions (Chỉ build khi bạn bấm)
+## Cách bấm Build ra `.exe` trên GitHub Actions
 
-1. Vào tab **Actions** trên GitHub: https://github.com/Huy7684/GameLiveDub/actions
-2. Chọn **Build Windows EXE (Rust + Tauri v2)** -> bấm **Run workflow**.
-3. Đợi runner `windows-latest` chạy `cargo test` và `cargo build --release`.
-4. Vào mục **Releases** để tải thẳng file **`GameLiveDub-v2.0.<số_build>.exe`** (không cần giải nén `.zip`).
+1. Vào tab **Actions** -> **Build Windows EXE (Rust + Tauri v2)**: https://github.com/Huy7684/GameLiveDub/actions
+2. Bấm **Run workflow** (chọn `patch` / `minor` / `major`, workflow tự động cộng phiên bản từ Release mới nhất).
+3. Vào mục **Releases** để tải trực tiếp file **`GameLiveDub-vX.Y.Z.exe`**.
 
 ---
 
-## Build thử trên máy Windows (Nếu đã cài Rust + MSVC Build Tools)
+## Cấu hình Ký số Tự động (SignPath Foundation — Miễn phí cho Open Source)
 
-```powershell
-cargo test --manifest-path src-tauri/Cargo.toml
-cargo build --release --manifest-path src-tauri/Cargo.toml
-```
+Workflow [build-windows.yml](.github/workflows/build-windows.yml) đã tích hợp sẵn bước tự ký số cho Windows `.exe` để không bị Smart App Control chặn:
 
-File đầu ra: `src-tauri\target\release\GameLiveDub.exe`.
+1. Đăng ký chương trình Open Source miễn phí tại: https://about.signpath.io/product/open-source (liên kết repo `Huy7684/GameLiveDub`).
+2. Trong SignPath, lấy **API Token**, **Organization ID**, **Project Slug** (mặc định `gamelivedub`), **Signing Policy Slug** (mặc định `release-signing`).
+3. Vào GitHub Repo -> **Settings -> Secrets and variables -> Actions**:
+   - **Secrets:** thêm `SIGNPATH_API_TOKEN` (và `SIGNPATH_ORG_ID` nếu muốn để ở Secrets).
+   - **Variables (tùy chọn):** `SIGNPATH_ORG_ID`, `SIGNPATH_PROJECT_SLUG`, `SIGNPATH_POLICY_SLUG`.
+   *(Hoặc nếu dùng chứng chỉ `.pfx` riêng, chỉ cần thêm 2 Secrets: `WINDOWS_SIGN_PFX_BASE64` và `WINDOWS_SIGN_PFX_PASSWORD`).*
+4. Từ lần bấm **Run workflow** tiếp theo, file `GameLiveDub-vX.Y.Z.exe` xuất ra trong **Releases** sẽ tự động có chữ ký số hợp lệ.
+
+---
+
+## Code Signing Policy
+
+Free code signing provided by [SignPath.io](https://signpath.io), certificate by [SignPath Foundation](https://signpath.org).
+All release binaries are built exclusively on GitHub Actions from the `main` branch of `Huy7684/GameLiveDub` and submitted to SignPath for signing without manual local modification.

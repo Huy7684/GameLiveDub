@@ -18,6 +18,7 @@ on:
 
 permissions:
   contents: write
+  id-token: write
 
 jobs:
   build-windows:
@@ -130,18 +131,59 @@ jobs:
           $file = Get-Item $outExe
           Write-Host ("Built {0} ({1:N2} MB)" -f $file.Name, ($file.Length / 1MB))
 
-      - name: Upload Windows EXE artifact
+      - name: Sign with PFX certificate (if WINDOWS_SIGN_PFX_BASE64 secret is set)
+        if: ${{ secrets.WINDOWS_SIGN_PFX_BASE64 != '' }}
+        shell: pwsh
+        env:
+          PFX_B64: ${{ secrets.WINDOWS_SIGN_PFX_BASE64 }}
+          PFX_PASS: ${{ secrets.WINDOWS_SIGN_PFX_PASSWORD }}
+        run: |
+          $pfxPath = "$env:RUNNER_TEMP\codesign.pfx"
+          [IO.File]::WriteAllBytes($pfxPath, [Convert]::FromBase64String($env:PFX_B64))
+          $signtool = Get-ChildItem "C:\Program Files (x86)\Windows Kits\10\bin\*\x64\signtool.exe" | Sort-Object FullName -Descending | Select-Object -First 1
+          if (-not $signtool) { throw "signtool.exe not found" }
+          $target = "dist/GameLiveDub-${{ steps.meta.outputs.tag }}.exe"
+          & $signtool.FullName sign /f $pfxPath /p $env:PFX_PASS /fd SHA256 /tr "http://timestamp.digicert.com" /td SHA256 $target
+          Remove-Item $pfxPath -Force
+
+      - name: Upload build artifact (unsigned or PFX-signed)
+        id: upload-build
         uses: actions/upload-artifact@v4
         with:
           name: GameLiveDub-${{ steps.meta.outputs.tag }}-Windows-EXE
           path: dist/GameLiveDub-${{ steps.meta.outputs.tag }}.exe
           if-no-files-found: error
 
+      - name: Sign with SignPath Foundation (if SIGNPATH_API_TOKEN secret is set)
+        if: ${{ secrets.SIGNPATH_API_TOKEN != '' }}
+        uses: signpath/github-action-submit-signing-request@v2
+        with:
+          api-token: ${{ secrets.SIGNPATH_API_TOKEN }}
+          organization-id: ${{ vars.SIGNPATH_ORG_ID || secrets.SIGNPATH_ORG_ID }}
+          project-slug: ${{ vars.SIGNPATH_PROJECT_SLUG || 'gamelivedub' }}
+          signing-policy-slug: ${{ vars.SIGNPATH_POLICY_SLUG || 'release-signing' }}
+          github-artifact-id: ${{ steps.upload-build.outputs.artifact-id }}
+          wait-for-completion: true
+          output-artifact-directory: ${{ github.workspace }}/signed-dist
+
+      - name: Prepare final Release file
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Force release-files | Out-Null
+          $signed = Get-ChildItem -Path "signed-dist" -Filter "*.exe" -ErrorAction SilentlyContinue | Select-Object -First 1
+          if ($signed) {
+            Copy-Item $signed.FullName "release-files/GameLiveDub-${{ steps.meta.outputs.tag }}.exe" -Force
+            Write-Host "Using SignPath signed executable: $($signed.Name)"
+          } else {
+            Copy-Item "dist/GameLiveDub-${{ steps.meta.outputs.tag }}.exe" "release-files/GameLiveDub-${{ steps.meta.outputs.tag }}.exe" -Force
+            Write-Host "Using unsigned/PFX executable"
+          }
+
       - name: Publish versioned GitHub Release
         uses: softprops/action-gh-release@v2
         with:
           tag_name: ${{ steps.meta.outputs.tag }}
           name: GameLiveDub ${{ steps.meta.outputs.tag }}
-          files: dist/GameLiveDub-${{ steps.meta.outputs.tag }}.exe
+          files: release-files/GameLiveDub-${{ steps.meta.outputs.tag }}.exe
           prerelease: false
           generate_release_notes: true
