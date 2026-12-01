@@ -96,12 +96,14 @@ pub struct OcrLineBox {
     pub height: f32,
 }
 
-pub fn select_subtitle_lines(
-    lines: &[OcrLineBox],
-    img_w: f32,
-    img_h: f32,
+pub fn select_subtitle_lines<'a>(
+    lines: &'a [OcrLineBox],
+    scan_region: &OcrRegion,
     spatial_filter: bool,
-) -> Vec<&OcrLineBox> {
+    exclude_rect: Option<&OcrRegion>,
+) -> Vec<&'a OcrLineBox> {
+    let img_w = scan_region.width as f32;
+    let img_h = scan_region.height as f32;
     let mut kept = Vec::new();
     for line in lines {
         let trimmed = line.text.trim();
@@ -113,6 +115,19 @@ pub fn select_subtitle_lines(
         }
         if line.height > 0.0 && line.height < 11.0 {
             continue;
+        }
+
+        // Ignore any text inside GameLiveDub's own UI window if it overlaps the capture zone
+        if let Some(ex) = exclude_rect {
+            let abs_cx = scan_region.left as f32 + line.x + line.width * 0.5;
+            let abs_cy = scan_region.top as f32 + line.y + line.height * 0.5;
+            if abs_cx >= ex.left as f32 - 8.0
+                && abs_cx <= (ex.left + ex.width as i32) as f32 + 8.0
+                && abs_cy >= ex.top as f32 - 8.0
+                && abs_cy <= (ex.top + ex.height as i32) as f32 + 8.0
+            {
+                continue;
+            }
         }
 
         if spatial_filter && img_w >= 850.0 && img_h >= 120.0 && line.width > 0.0 {
@@ -140,13 +155,9 @@ pub fn select_subtitle_lines(
 pub fn auto_fit_subtitle_region(
     scan_region: &OcrRegion,
     lines: &[OcrLineBox],
+    exclude_rect: Option<&OcrRegion>,
 ) -> Option<(OcrRegion, String)> {
-    let kept = select_subtitle_lines(
-        lines,
-        scan_region.width as f32,
-        scan_region.height as f32,
-        true,
-    );
+    let kept = select_subtitle_lines(lines, scan_region, true, exclude_rect);
     if kept.is_empty() {
         return None;
     }
@@ -479,9 +490,11 @@ pub fn windows_ocr_rgba(
     height: u32,
     source_lang: String,
     spatial_filter: bool,
+    scan_region: &OcrRegion,
+    exclude_rect: Option<&OcrRegion>,
 ) -> Result<String, String> {
     let lines = windows_ocr_lines(rgba, width, height, source_lang)?;
-    let kept = select_subtitle_lines(&lines, width as f32, height as f32, spatial_filter);
+    let kept = select_subtitle_lines(&lines, scan_region, spatial_filter, exclude_rect);
     Ok(kept
         .into_iter()
         .map(|l| l.text.trim())
@@ -507,6 +520,8 @@ pub async fn run_ocr(
     width: u32,
     height: u32,
     cfg: &AppConfig,
+    scan_region: OcrRegion,
+    exclude_rect: Option<OcrRegion>,
 ) -> Result<String, String> {
     match cfg.ocr_engine.as_str() {
         "gemini_vision" => ocr_gemini_vision(client, &rgba, width, height, cfg).await,
@@ -515,7 +530,15 @@ pub async fn run_ocr(
             let lang = cfg.source_lang.clone();
             let spatial = cfg.smart_subtitle_filter;
             tokio::task::spawn_blocking(move || {
-                windows_ocr_rgba(rgba, width, height, lang, spatial)
+                windows_ocr_rgba(
+                    rgba,
+                    width,
+                    height,
+                    lang,
+                    spatial,
+                    &scan_region,
+                    exclude_rect.as_ref(),
+                )
             })
             .await
             .map_err(|e| format!("OCR join error: {e}"))?
@@ -664,7 +687,13 @@ mod tests {
                 height: 22.0,
             },
         ];
-        let kept = select_subtitle_lines(&lines, 1440.0, 400.0, true);
+        let scan = OcrRegion {
+            left: 0,
+            top: 0,
+            width: 1440,
+            height: 400,
+        };
+        let kept = select_subtitle_lines(&lines, &scan, true, None);
         assert_eq!(kept.len(), 1);
         assert!(kept[0].text.contains("woods"));
     }
@@ -684,7 +713,7 @@ mod tests {
             width: 600.0,
             height: 28.0,
         }];
-        let (fitted, sample) = auto_fit_subtitle_region(&scan, &lines).unwrap();
+        let (fitted, sample) = auto_fit_subtitle_region(&scan, &lines, None).unwrap();
         assert!(fitted.height < scan.height);
         assert!(fitted.top > scan.top);
         assert!(sample.contains("Wait"));

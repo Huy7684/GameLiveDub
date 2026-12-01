@@ -191,6 +191,21 @@ impl PipelineManager {
                                 prev_luma = Some(luma);
                                 let t0 = Instant::now();
 
+                                // Compute visible main window bounds so OCR ignores GameLiveDub's own UI text
+                                let exclude_self = app.get_webview_window("main").and_then(|w| {
+                                    if !w.is_visible().unwrap_or(false) || w.is_minimized().unwrap_or(false) {
+                                        return None;
+                                    }
+                                    let pos = w.outer_position().ok()?;
+                                    let size = w.outer_size().ok()?;
+                                    Some(crate::config::OcrRegion {
+                                        left: pos.x,
+                                        top: pos.y,
+                                        width: size.width,
+                                        height: size.height,
+                                    })
+                                });
+
                                 // If auto_subtitle_mode hasn't tightened onto the actual subtitle Y-band yet,
                                 // recognize lines with bounding rects and auto-calibrate cleanly in one pass.
                                 let ocr_res = if cfg.auto_subtitle_mode
@@ -200,6 +215,7 @@ impl PipelineManager {
                                     let lang = cfg.source_lang.clone();
                                     let spatial = cfg.smart_subtitle_filter;
                                     let reg_clone = region.clone();
+                                    let ex_clone = exclude_self.clone();
                                     match tokio::task::spawn_blocking(move || {
                                         ocr::windows_ocr_lines(rgba, w, h, lang)
                                     })
@@ -208,9 +224,9 @@ impl PipelineManager {
                                         Ok(Ok(lines)) => {
                                             let kept = ocr::select_subtitle_lines(
                                                 &lines,
-                                                w as f32,
-                                                h as f32,
+                                                &reg_clone,
                                                 spatial,
+                                                ex_clone.as_ref(),
                                             );
                                             let text = kept
                                                 .iter()
@@ -222,7 +238,11 @@ impl PipelineManager {
                                                 .join(" ");
                                             if !text.is_empty() {
                                                 if let Some((fitted, _)) =
-                                                    ocr::auto_fit_subtitle_region(&reg_clone, &lines)
+                                                    ocr::auto_fit_subtitle_region(
+                                                        &reg_clone,
+                                                        &lines,
+                                                        ex_clone.as_ref(),
+                                                    )
                                                 {
                                                     auto_refined = true;
                                                     let mut wcfg = cfg_lock.write();
@@ -238,7 +258,7 @@ impl PipelineManager {
                                         Err(e) => Err(format!("OCR join error: {e}")),
                                     }
                                 } else {
-                                    ocr::run_ocr(&client, rgba, w, h, &cfg).await
+                                    ocr::run_ocr(&client, rgba, w, h, &cfg, region.clone(), exclude_self).await
                                 };
 
                                 match ocr_res {

@@ -88,35 +88,13 @@ function updateRangeFill(el) {
   el.style.setProperty("--pct", `${Math.max(0, Math.min(100, pct))}%`);
 }
 
-function refreshSummaryCards() {
-  if (!currentConfig) return;
-  const autoVal = document.getElementById("card-auto-val");
-  const targetVal = document.getElementById("card-target-val");
-  const voiceVal = document.getElementById("card-voice-val");
-  const headerTarget = document.getElementById("header-target-chip");
-
-  if (currentConfig.auto_subtitle_mode) {
-    autoVal.textContent = currentConfig.smart_subtitle_filter ? "Bật • Lọc thông minh" : "Bật";
-  } else if (currentConfig.ocr_region?.width >= 20) {
-    autoVal.textContent = `Thủ công ${currentConfig.ocr_region.width}×${currentConfig.ocr_region.height}`;
-  } else {
-    autoVal.textContent = "Chưa thiết lập";
-  }
-
-  const exe = (currentConfig.target_process || "").trim();
-  if (exe) {
-    targetVal.textContent = exe;
-    headerTarget.textContent = exe;
-    headerTarget.classList.remove("idle");
-  } else {
-    targetVal.textContent = "Mọi cửa sổ";
-    headerTarget.textContent = "Tự do";
-    headerTarget.classList.add("idle");
-  }
-
-  voiceVal.textContent = currentConfig.dubbing_enabled
-    ? `Bật • ${Number(currentConfig.tts_speed || 1.15).toFixed(2)}x`
-    : "Đang tắt";
+function applyFocusPillState() {
+  const enabled = document.getElementById("only_when_game_focused").checked;
+  const btn = document.getElementById("btn-focus-pill");
+  const lbl = document.getElementById("focus-pill-label");
+  lbl.textContent = enabled ? "Khóa app: Bật" : "Khóa app: Tắt";
+  btn.classList.toggle("toggle-on", enabled);
+  btn.classList.toggle("toggle-off", !enabled);
 }
 
 function updateRegionBadge(region) {
@@ -125,19 +103,16 @@ function updateRegionBadge(region) {
   const hasRegion = region && region.width >= 20 && region.height >= 20;
 
   if (hasRegion) {
-    const prefix = currentConfig?.auto_subtitle_mode ? "Tự nhận" : "Vùng OCR";
-    badge.textContent = exe
-      ? `${prefix}: ${region.width}×${region.height} • ${exe}`
-      : `${prefix}: ${region.width}×${region.height}`;
-    badge.className = "region-chip ok spring-btn";
-  } else if (currentConfig?.auto_subtitle_mode) {
-    badge.textContent = "Tự nhận Sub: Sẵn sàng";
-    badge.className = "region-chip auto spring-btn";
+    const tag = currentConfig?.auto_subtitle_mode ? "Tự nhận" : "Vùng chọn";
+    badge.textContent = exe ? `${tag}: ${region.width}×${region.height} • ${exe}` : `${tag}: ${region.width}×${region.height}`;
+    badge.className = "region-badge ok";
+  } else if (exe) {
+    badge.textContent = `Đã chọn: ${exe}`;
+    badge.className = "region-badge";
   } else {
-    badge.textContent = "Chưa khoanh vùng (F10)";
-    badge.className = "region-chip warn spring-btn";
+    badge.textContent = "Tự nhận Sub";
+    badge.className = "region-badge";
   }
-  refreshSummaryCards();
 }
 
 // ---------------- Config Binding ----------------
@@ -192,6 +167,7 @@ async function persistConfig() {
   currentConfig.overlay.width = Number(document.getElementById("overlay_width").value) || 860;
 
   await invoke("save_config", { cfg: currentConfig });
+  applyFocusPillState();
   updateRegionBadge(currentConfig.ocr_region);
 }
 
@@ -205,7 +181,7 @@ async function refreshGameWindows(selectedExe) {
   sel.innerHTML = "";
   const anyOpt = document.createElement("option");
   anyOpt.value = "";
-  anyOpt.textContent = "Mọi cửa sổ (Không khóa)";
+  anyOpt.textContent = "Chọn game / trình duyệt muốn dịch (Mọi cửa sổ)...";
   sel.appendChild(anyOpt);
 
   const seen = new Set();
@@ -215,8 +191,8 @@ async function refreshGameWindows(selectedExe) {
     seen.add(key);
     const opt = document.createElement("option");
     opt.value = w.exe_name;
-    const title = (w.title || "").slice(0, 32);
-    opt.textContent = title ? `${w.exe_name} — ${title}` : w.exe_name;
+    const title = (w.title || "").slice(0, 48);
+    opt.textContent = title ? `${title} (${w.exe_name})` : w.exe_name;
     sel.appendChild(opt);
   }
 
@@ -262,18 +238,14 @@ function applyRunStatus(running) {
   icon.innerHTML = running
     ? '<rect x="6" y="6" width="12" height="12" rx="2"/>'
     : '<polygon points="6 4 20 12 6 20 6 4"/>';
-  if (running) {
-    setStatus(`Đang dịch trực tiếp (${currentConfig?.capture_mode || "both"})...`, "ok");
-  } else {
-    setStatus("Đã dừng.", "info");
-  }
+  setStatus(running ? "Đang theo dõi phụ đề trực tiếp..." : "Đã dừng.", running ? "ok" : "info");
 }
 
 function applyMuteStatus(muted) {
   const btn = document.getElementById("btn-mute");
   document.getElementById("mute-label").textContent = muted ? "Tiếng: Tắt" : "Tiếng: Bật";
-  btn.classList.toggle("state-on", !muted);
-  btn.classList.toggle("state-muted", muted);
+  btn.classList.toggle("toggle-on", !muted);
+  btn.classList.toggle("toggle-off", muted);
 }
 
 function applyLockStatus(locked) {
@@ -322,6 +294,7 @@ async function init() {
 
   await refreshGameWindows(currentConfig.target_process);
   await refreshAudioDevices(currentConfig.audio_device_name);
+  applyFocusPillState();
   updateRegionBadge(currentConfig.ocr_region);
 
   const [running, muted, locked] = await invoke("get_status");
@@ -330,6 +303,7 @@ async function init() {
   applyLockStatus(locked);
 
   document.querySelectorAll("input, select, textarea").forEach((el) => {
+    if (el.id === "target_process") return; // handled explicitly via select_target_app
     el.addEventListener("input", () => {
       if (el.id === "tts_volume") {
         document.getElementById("vol-val").textContent = el.value;
@@ -360,6 +334,36 @@ document.getElementById("update-chip").addEventListener("click", () => {
   invoke("open_releases_page");
 });
 
+document.getElementById("target_process").addEventListener("change", async (e) => {
+  const exeName = e.target.value || "";
+  try {
+    const res = await invoke("select_target_app", { exeName });
+    if (currentConfig) currentConfig.target_process = exeName;
+    if (res) {
+      if (res.detected_live) {
+        setStatus(`Đã khóa ${res.exe_name} & bắt trúng sub: "${res.sample_text.slice(0, 48)}"`, "ok");
+      } else {
+        setStatus(`Đã chọn ${res.exe_name} (${res.rect.width}×${res.rect.height} px). Bấm F8 để dịch.`, "ok");
+      }
+    } else if (exeName) {
+      setStatus(`Đã chọn ${exeName}.`, "ok");
+    } else {
+      setStatus("Đã chuyển sang chế độ Mọi cửa sổ.", "info");
+    }
+    updateRegionBadge(currentConfig?.ocr_region);
+  } catch (err) {
+    setStatus(String(err), "warn");
+  }
+});
+
+document.getElementById("btn-focus-pill").addEventListener("click", async () => {
+  const cb = document.getElementById("only_when_game_focused");
+  cb.checked = !cb.checked;
+  applyFocusPillState();
+  await persistConfig();
+  setStatus(cb.checked ? "Đã bật: Chỉ đọc khi ở đúng cửa sổ app đã chọn." : "Đã tắt khóa focus: đọc liên tục mọi lúc.", "info");
+});
+
 document.getElementById("btn-swap-lang").addEventListener("click", async () => {
   const src = document.getElementById("source_lang");
   const dst = document.getElementById("target_lang");
@@ -374,23 +378,20 @@ document.getElementById("btn-swap-lang").addEventListener("click", async () => {
   }
 });
 
-async function runAutoDetectRegion() {
+document.getElementById("btn-auto-region").addEventListener("click", async () => {
   await persistConfig();
-  setStatus("Đang quét cửa sổ game & tự tìm dòng phụ đề...", "info");
+  setStatus("Đang quét app đã chọn để tìm vị trí phụ đề...", "info");
   try {
     const info = await invoke("auto_detect_subtitle_region");
     if (info.detected_live) {
-      setStatus(`Đã bắt trúng dòng sub của ${info.exe_name}: "${info.sample_text.slice(0, 46)}"`, "ok");
+      setStatus(`Đã bắt trúng sub của ${info.exe_name}: "${info.sample_text.slice(0, 46)}"`, "ok");
     } else {
-      setStatus(`Đã gắn dải phụ đề cho ${info.exe_name} (${info.rect.width}×${info.rect.height} px) và tự chạy.`, "ok");
+      setStatus(`Đã đặt dải phụ đề cho ${info.exe_name} (${info.rect.width}×${info.rect.height} px) và tự chạy.`, "ok");
     }
   } catch (err) {
     setStatus(String(err), "warn");
   }
-}
-
-document.getElementById("btn-auto-region").addEventListener("click", runAutoDetectRegion);
-document.getElementById("region-badge").addEventListener("click", runAutoDetectRegion);
+});
 
 document.getElementById("btn-run").addEventListener("click", async () => {
   await persistConfig();
@@ -427,8 +428,9 @@ document.getElementById("btn-reset-ov").addEventListener("click", async () => {
 document.getElementById("btn-refresh-audio").addEventListener("click", () => {
   refreshAudioDevices(currentConfig?.audio_device_name || "");
 });
-document.getElementById("btn-refresh-windows").addEventListener("click", () => {
-  refreshGameWindows(currentConfig?.target_process || "");
+document.getElementById("btn-refresh-windows").addEventListener("click", async () => {
+  await refreshGameWindows(currentConfig?.target_process || "");
+  setStatus("Đã cập nhật danh sách app đang mở.", "ok");
 });
 
 document.querySelectorAll(".eye-btn").forEach((btn) => {
@@ -446,23 +448,18 @@ document.getElementById("btn-copy-hero").addEventListener("click", async () => {
   if (!txt) return;
   try {
     await navigator.clipboard.writeText(txt);
-    setStatus("Đã sao chép bản dịch hiện tại.", "ok");
+    setStatus("Đã sao chép bản dịch.", "ok");
   } catch {}
 });
 
 document.getElementById("btn-clear-log").addEventListener("click", () => {
   logCount = 0;
-  document.getElementById("log-count").textContent = "0 câu";
+  document.getElementById("log-count").textContent = "0";
   const feed = document.getElementById("history-feed");
-  feed.innerHTML = `
-    <div class="history-empty" id="history-empty">
-      <div class="empty-icon">💬</div>
-      <div class="empty-title">Chưa có câu thoại nào</div>
-      <div class="empty-desc">Khi phụ đề game xuất hiện, bản gốc và bản dịch sẽ xếp dòng gọn gàng tại đây. Bấm vào từng dòng để sao chép nhanh.</div>
-    </div>`;
+  feed.innerHTML = '<div class="history-empty" id="history-empty">Chờ câu thoại đầu tiên...</div>';
   document.getElementById("hero-orig").textContent = "";
   document.getElementById("hero-trans").textContent = "Chờ hội thoại mới...";
-  document.getElementById("hero-meta").textContent = "Chờ hội thoại...";
+  document.getElementById("hero-meta").textContent = "";
   document.getElementById("hero-source-pill").style.display = "none";
 });
 
@@ -477,12 +474,12 @@ listen("focus-paused", (ev) => {
   const txt = document.getElementById("status-text");
   if (paused) {
     pill.classList.add("paused");
-    txt.textContent = "Ngoài game";
-    setStatus(`Tạm dừng OCR vì bạn đang ở tab khác (chờ quay lại ${currentConfig?.target_process || "game"})`, "warn");
+    txt.textContent = "Chờ vào app";
+    setStatus(`Đang tạm dừng vì bạn chưa mở ${currentConfig?.target_process || "app đã chọn"}.`, "warn");
   } else {
     pill.classList.remove("paused");
     txt.textContent = "Đang dịch";
-    setStatus("Đã quay lại cửa sổ game — tiếp tục đọc phụ đề.", "ok");
+    setStatus("Đang theo dõi phụ đề trực tiếp...", "ok");
   }
 });
 
@@ -522,7 +519,7 @@ listen("subtitle", (ev) => {
   if (empty) empty.remove();
 
   logCount += 1;
-  document.getElementById("log-count").textContent = `${logCount} câu`;
+  document.getElementById("log-count").textContent = String(logCount);
 
   const feed = document.getElementById("history-feed");
   const item = document.createElement("div");

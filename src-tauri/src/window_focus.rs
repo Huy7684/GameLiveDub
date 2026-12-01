@@ -47,11 +47,26 @@ fn inspect_hwnd(hwnd: windows::Win32::Foundation::HWND) -> Option<ForegroundApp>
         PROCESS_QUERY_LIMITED_INFORMATION,
     };
     use windows::Win32::UI::WindowsAndMessaging::{
-        GetWindowRect, GetWindowTextW, GetWindowThreadProcessId, IsIconic, IsWindowVisible,
+        GetClassNameW, GetWindowRect, GetWindowTextW, GetWindowThreadProcessId, IsIconic,
+        IsWindowVisible,
     };
 
     unsafe {
         if hwnd.is_invalid() || !IsWindowVisible(hwnd).as_bool() || IsIconic(hwnd).as_bool() {
+            return None;
+        }
+
+        let mut cls_buf = [0u16; 128];
+        let cls_len = GetClassNameW(hwnd, &mut cls_buf);
+        let cls = String::from_utf16_lossy(&cls_buf[..cls_len.max(0) as usize]);
+        if matches!(
+            cls.as_str(),
+            "Progman"
+                | "WorkerW"
+                | "Shell_TrayWnd"
+                | "Shell_SecondaryTrayWnd"
+                | "Windows.UI.Core.CoreWindow"
+        ) {
             return None;
         }
 
@@ -146,17 +161,7 @@ pub fn list_open_windows() -> Vec<ForegroundApp> {
         let out = &mut *(lparam.0 as *mut Vec<ForegroundApp>);
         if let Some(info) = inspect_hwnd(hwnd) {
             let lower = info.exe_name.to_ascii_lowercase();
-            if !matches!(
-                lower.as_str(),
-                "gamelivedub.exe"
-                    | "applicationframehost.exe"
-                    | "shellexperiencehost.exe"
-                    | "searchhost.exe"
-                    | "startmenuexperiencehost.exe"
-                    | "textinputhost.exe"
-                    | "systemsettings.exe"
-                    | "taskmgr.exe"
-            ) {
+            if !is_ignored_exe(&lower) {
                 out.push(info);
             }
         }
@@ -170,6 +175,26 @@ pub fn list_open_windows() -> Vec<ForegroundApp> {
     list
 }
 
+fn is_ignored_exe(lower: &str) -> bool {
+    matches!(
+        lower,
+        "gamelivedub.exe"
+            | "explorer.exe"
+            | "applicationframehost.exe"
+            | "shellexperiencehost.exe"
+            | "searchhost.exe"
+            | "startmenuexperiencehost.exe"
+            | "textinputhost.exe"
+            | "systemsettings.exe"
+            | "taskmgr.exe"
+            | "nvidia overlay.exe"
+            | "nvcontainer.exe"
+            | "gamebar.exe"
+            | "rtss.exe"
+            | "msiafterburner.exe"
+    )
+}
+
 #[cfg(not(windows))]
 pub fn list_open_windows() -> Vec<ForegroundApp> {
     Vec::new()
@@ -178,9 +203,8 @@ pub fn list_open_windows() -> Vec<ForegroundApp> {
 pub fn detect_target_window(preferred_exe: &str) -> Option<ForegroundApp> {
     let pref = preferred_exe.trim();
     if let Some(fg) = get_foreground_app() {
-        if !fg.exe_name.eq_ignore_ascii_case("gamelivedub.exe")
-            && (pref.is_empty() || fg.exe_name.eq_ignore_ascii_case(pref))
-        {
+        let lower = fg.exe_name.to_ascii_lowercase();
+        if !is_ignored_exe(&lower) && (pref.is_empty() || fg.exe_name.eq_ignore_ascii_case(pref)) {
             return Some(fg);
         }
     }
@@ -196,9 +220,14 @@ pub fn detect_target_window(preferred_exe: &str) -> Option<ForegroundApp> {
         }
     }
 
-    // Prefer the largest visible window (usually the actual game or fullscreen player)
-    open.into_iter()
-        .max_by_key(|w| (w.rect.width as u64) * (w.rect.height as u64))
+    // EnumWindows yields top-to-bottom Z-order: pick the topmost large app/game behind GameLiveDub
+    open.iter()
+        .find(|w| w.rect.width >= 600 && w.rect.height >= 400)
+        .cloned()
+        .or_else(|| {
+            open.into_iter()
+                .max_by_key(|w| (w.rect.width as u64) * (w.rect.height as u64))
+        })
 }
 
 pub fn is_target_focused(target_exe: &str) -> bool {

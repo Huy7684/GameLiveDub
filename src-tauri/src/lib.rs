@@ -170,25 +170,42 @@ fn list_game_windows() -> Vec<window_focus::ForegroundApp> {
     window_focus::list_open_windows()
 }
 
-#[tauri::command]
-async fn auto_detect_subtitle_region(
-    app: AppHandle,
-    state: State<'_, AppState>,
+fn visible_main_window_rect(app: &AppHandle) -> Option<OcrRegion> {
+    let w = app.get_webview_window("main")?;
+    if !w.is_visible().unwrap_or(false) || w.is_minimized().unwrap_or(false) {
+        return None;
+    }
+    let pos = w.outer_position().ok()?;
+    let size = w.outer_size().ok()?;
+    Some(OcrRegion {
+        left: pos.x,
+        top: pos.y,
+        width: size.width,
+        height: size.height,
+    })
+}
+
+async fn apply_auto_detect_for_target(
+    app: &AppHandle,
+    state: &State<'_, AppState>,
+    preferred_exe: &str,
+    auto_start: bool,
 ) -> Result<AutoDetectResult, String> {
     let mut cfg = state.pipeline.cfg.write().clone();
-    let target = window_focus::detect_target_window(&cfg.target_process).ok_or_else(|| {
-        "Không tìm thấy cửa sổ game đang mở. Hãy mở game trước rồi thử lại.".to_string()
+    let target = window_focus::detect_target_window(preferred_exe).ok_or_else(|| {
+        "Không tìm thấy cửa sổ game/trình duyệt đang mở. Hãy mở game trước rồi thử lại.".to_string()
     })?;
 
     let broad_band = window_focus::broad_subtitle_scan_band(&target.rect);
     let fallback_band = window_focus::standard_subtitle_band(&target.rect);
     let lang = cfg.source_lang.clone();
+    let exclude_self = visible_main_window_rect(app);
 
     let scan_band_clone = broad_band.clone();
     let probe = tokio::task::spawn_blocking(move || -> Option<(OcrRegion, String)> {
         let (w, h, rgba) = ocr::capture_region_rgba(&scan_band_clone).ok()?;
         let lines = ocr::windows_ocr_lines(rgba, w, h, lang).ok()?;
-        ocr::auto_fit_subtitle_region(&scan_band_clone, &lines)
+        ocr::auto_fit_subtitle_region(&scan_band_clone, &lines, exclude_self.as_ref())
     })
     .await
     .ok()
@@ -210,8 +227,8 @@ async fn auto_detect_subtitle_region(
     let _ = app.emit("region-updated", &final_band);
     let _ = app.emit("target-process-updated", &target.exe_name);
 
-    if !state.pipeline.is_running() {
-        state.pipeline.start(app);
+    if auto_start && !state.pipeline.is_running() {
+        state.pipeline.start(app.clone());
     }
 
     Ok(AutoDetectResult {
@@ -221,6 +238,48 @@ async fn auto_detect_subtitle_region(
         detected_live,
         sample_text,
     })
+}
+
+#[tauri::command]
+async fn auto_detect_subtitle_region(
+    app: AppHandle,
+    state: State<'_, AppState>,
+) -> Result<AutoDetectResult, String> {
+    let preferred = state.pipeline.cfg.read().target_process.clone();
+    apply_auto_detect_for_target(&app, &state, &preferred, true).await
+}
+
+#[tauri::command]
+async fn select_target_app(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    exe_name: String,
+) -> Result<Option<AutoDetectResult>, String> {
+    let trimmed = exe_name.trim().to_string();
+    if trimmed.is_empty() {
+        let mut cfg = state.pipeline.cfg.write().clone();
+        cfg.target_process.clear();
+        cfg.save_to(&config_file_path())?;
+        *state.pipeline.cfg.write() = cfg;
+        state.pipeline.reset_ocr_diff();
+        let _ = app.emit("target-process-updated", "");
+        let _ = app.emit("focus-paused", false);
+        return Ok(None);
+    }
+
+    let auto_mode = state.pipeline.cfg.read().auto_subtitle_mode;
+    if auto_mode {
+        let res = apply_auto_detect_for_target(&app, &state, &trimmed, false).await?;
+        Ok(Some(res))
+    } else {
+        let mut cfg = state.pipeline.cfg.write().clone();
+        cfg.target_process = trimmed.clone();
+        cfg.save_to(&config_file_path())?;
+        *state.pipeline.cfg.write() = cfg;
+        state.pipeline.reset_ocr_diff();
+        let _ = app.emit("target-process-updated", &trimmed);
+        Ok(None)
+    }
 }
 
 #[tauri::command]
@@ -473,6 +532,7 @@ pub fn run() {
             set_ocr_region,
             cancel_region_selector,
             list_game_windows,
+            select_target_app,
             auto_detect_subtitle_region,
             overlay_moved,
             reset_overlay_position,

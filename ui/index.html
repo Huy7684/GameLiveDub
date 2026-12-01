@@ -10,32 +10,26 @@
   <div class="app-shell">
     <div class="ambient ambient-1"></div>
     <div class="ambient ambient-2"></div>
-    <div class="ambient ambient-3"></div>
 
     <!-- Header -->
     <header class="topbar" data-tauri-drag-region>
       <div class="brand-cluster" data-tauri-drag-region>
-        <div class="brand-logo-wrap" data-tauri-drag-region>
-          <img src="icon.png" class="brand-icon" alt="GameLiveDub" data-tauri-drag-region />
-        </div>
-        <div class="brand-meta" data-tauri-drag-region>
-          <span class="brand-name" data-tauri-drag-region>GameLiveDub</span>
-          <span class="status-pill" id="status-pill" data-tauri-drag-region>
-            <i class="dot"></i>
-            <span id="status-text">Sẵn sàng</span>
-          </span>
-        </div>
+        <img src="icon.png" class="brand-icon" alt="GameLiveDub" data-tauri-drag-region />
+        <span class="brand-name" data-tauri-drag-region>GameLiveDub</span>
+        <span class="status-pill" id="status-pill" data-tauri-drag-region>
+          <i class="dot"></i>
+          <span id="status-text">Sẵn sàng</span>
+        </span>
       </div>
 
       <nav class="top-tabs" id="nav-list">
         <div class="tab-thumb" id="nav-indicator"></div>
         <button class="tab-btn active" data-page="dashboard" type="button">Trình dịch</button>
-        <button class="tab-btn" data-page="engines" type="button">Nhận diện &amp; AI</button>
+        <button class="tab-btn" data-page="engines" type="button">Cài đặt AI</button>
         <button class="tab-btn" data-page="dubbing" type="button">Giọng &amp; Overlay</button>
       </nav>
 
       <div class="window-cluster">
-        <span class="target-chip" id="header-target-chip" title="Cửa sổ game đang khóa">Tự do</span>
         <button id="update-chip" class="update-chip spring-btn" style="display:none;" type="button"></button>
         <button id="btn-min" class="chrome-btn" title="Thu nhỏ" type="button">
           <svg width="12" height="12" viewBox="0 0 12 12"><path d="M2.5 6h7" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"/></svg>
@@ -50,144 +44,117 @@
     <main class="main-wrap">
       <!-- Page 1: Dashboard -->
       <section class="page active" id="page-dashboard">
-        <!-- Primary Controls Dock -->
-        <div class="control-dock">
-          <div class="dock-left">
+        <!-- Row 1: Direct App Picker + Region Tools -->
+        <div class="glass-dock">
+          <div class="app-picker-row">
+            <div class="app-select-wrap">
+              <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" class="app-ico"><rect x="2" y="6" width="20" height="12" rx="4"/><path d="M6 12h4M8 10v4M15 11h.01M18 13h.01"/></svg>
+              <select id="target_process" aria-label="Chọn cửa sổ Game hoặc Trình duyệt"></select>
+              <button id="btn-refresh-windows" class="icon-circle-btn spring-btn" type="button" title="Quét lại danh sách app đang mở">
+                <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 12a9 9 0 1 1-2.64-6.36"/><polyline points="21 3 21 9 15 9"/></svg>
+              </button>
+            </div>
+
+            <div class="app-tools">
+              <button id="btn-focus-pill" class="pill-btn toggle-on spring-btn" type="button" title="Tự tạm dừng OCR khi bạn chuyển sang app khác">
+                <span id="focus-pill-label">Khóa app: Bật</span>
+              </button>
+              <button id="btn-auto-region" class="pill-btn accent spring-btn" type="button" title="Tự tìm đúng vùng phụ đề trong app đã chọn">
+                <span>Tự nhận Sub</span>
+              </button>
+              <button id="btn-region" class="pill-btn spring-btn" type="button" title="Kéo chuột tự khoanh vùng phụ đề">
+                <span>Khoanh vùng</span>
+                <kbd>F10</kbd>
+              </button>
+            </div>
+          </div>
+
+          <div class="dock-divider"></div>
+
+          <!-- Row 2: Run + Mode + Languages + Voice/Overlay -->
+          <div class="action-row">
             <button id="btn-run" class="primary-pill spring-btn" type="button">
-              <svg width="15" height="15" viewBox="0 0 24 24" fill="currentColor" id="run-icon"><polygon points="6 4 20 12 6 20 6 4"/></svg>
+              <svg width="14" height="14" viewBox="0 0 24 24" fill="currentColor" id="run-icon"><polygon points="6 4 20 12 6 20 6 4"/></svg>
               <span id="btn-run-label">Bắt đầu dịch</span>
               <kbd>F8</kbd>
             </button>
 
-            <div class="segmented" id="mode-segmented" title="Nguồn nhận diện">
+            <div class="segmented" id="mode-segmented">
               <div class="seg-thumb" id="seg-thumb"></div>
               <button class="seg-btn active" data-mode="both" type="button">Cả 2</button>
               <button class="seg-btn" data-mode="screen_ocr" type="button">Màn hình</button>
               <button class="seg-btn" data-mode="audio_loopback" type="button">Âm thanh</button>
             </div>
-          </div>
 
-          <div class="tool-pills">
-            <button id="btn-auto-region" class="tool-pill accent spring-btn" type="button" title="Tự tìm dải phụ đề &amp; khóa vào game mà không cần kéo tay">
-              <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3v3M5.6 5.6l2.1 2.1M18.4 5.6l-2.1 2.1M3 12h3M18 12h3"/><rect x="6" y="14" width="12" height="5" rx="1.5"/></svg>
-              <span>Tự nhận Sub</span>
-            </button>
+            <div class="lang-pair">
+              <select id="source_lang" aria-label="Ngôn ngữ game">
+                <option value="en">Anh</option>
+                <option value="ja">Nhật</option>
+                <option value="zh-CN">Trung</option>
+                <option value="ko">Hàn</option>
+                <option value="auto">Tự nhận</option>
+              </select>
+              <button id="btn-swap-lang" class="swap-btn spring-btn" type="button" title="Đổi chiều">⇄</button>
+              <select id="target_lang" aria-label="Dịch sang">
+                <option value="vi">Việt</option>
+                <option value="en">Anh</option>
+                <option value="ja">Nhật</option>
+                <option value="zh-CN">Trung</option>
+                <option value="ko">Hàn</option>
+              </select>
+            </div>
 
-            <button id="btn-region" class="tool-pill spring-btn" type="button" title="Tự kéo chuột khoanh vùng phụ đề">
-              <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M4 8V6a2 2 0 0 1 2-2h2M16 4h2a2 2 0 0 1 2 2v2M20 16v2a2 2 0 0 1-2 2h-2M8 20H6a2 2 0 0 1-2-2v-2"/></svg>
-              <span>Khoanh vùng</span>
-              <kbd>F10</kbd>
-            </button>
-
-            <button id="btn-mute" class="tool-pill state-on spring-btn" type="button" title="Tắt / Bật lồng tiếng">
-              <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polygon points="11 5 6 9 2 9 2 15 6 15 11 19 11 5"/><path d="M15.54 8.46a5 5 0 0 1 0 7.07"/></svg>
-              <span id="mute-label">Tiếng: Bật</span>
-              <kbd>F9</kbd>
-            </button>
-
-            <button id="btn-lock" class="tool-pill spring-btn" type="button" title="Khóa / Mở khóa Overlay xuyên chuột">
-              <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="11" width="18" height="11" rx="2"/><path d="M7 11V7a5 5 0 0 1 9.9-1"/></svg>
-              <span id="lock-label">Overlay: Mở</span>
-              <kbd>F11</kbd>
-            </button>
-
-            <button id="btn-test" class="tool-pill spring-btn" type="button" title="Nghe thử giọng &amp; xem thử Overlay">
-              <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="9"/><polygon points="10 8.5 16 12 10 15.5 10 8.5" fill="currentColor" stroke="none"/></svg>
-              <span>Thử</span>
-            </button>
+            <div class="right-quick">
+              <button id="btn-mute" class="pill-btn toggle-on spring-btn" type="button" title="Tắt / Bật tiếng lồng tiếng">
+                <span id="mute-label">Tiếng: Bật</span>
+                <kbd>F9</kbd>
+              </button>
+              <button id="btn-lock" class="pill-btn spring-btn" type="button" title="Khóa / Mở Overlay xuyên chuột">
+                <span id="lock-label">Overlay: Mở</span>
+                <kbd>F11</kbd>
+              </button>
+              <button id="btn-test" class="pill-btn spring-btn" type="button" title="Thử giọng &amp; Overlay">Thử</button>
+            </div>
           </div>
         </div>
 
-        <!-- Telemetry & Language Ribbon -->
-        <div class="telemetry-bar">
-          <div class="lang-pair">
-            <select id="source_lang" aria-label="Ngôn ngữ game">
-              <option value="en">Tiếng Anh</option>
-              <option value="ja">Tiếng Nhật</option>
-              <option value="zh-CN">Tiếng Trung</option>
-              <option value="ko">Tiếng Hàn</option>
-              <option value="auto">Tự nhận</option>
-            </select>
-            <button id="btn-swap-lang" class="swap-btn spring-btn" type="button" title="Đổi chiều ngôn ngữ">⇄</button>
-            <select id="target_lang" aria-label="Dịch sang">
-              <option value="vi">Tiếng Việt</option>
-              <option value="en">Tiếng Anh</option>
-              <option value="ja">Tiếng Nhật</option>
-              <option value="zh-CN">Tiếng Trung</option>
-              <option value="ko">Tiếng Hàn</option>
-            </select>
+        <!-- Luminous Hero Subtitle Stage -->
+        <div class="hero-stage">
+          <div class="stage-top">
+            <div class="stage-badges">
+              <span class="stage-label">Bản dịch trực tiếp</span>
+              <span class="live-pill" id="hero-source-pill" style="display:none;">OCR</span>
+              <span class="region-badge" id="region-badge">Chưa chọn app</span>
+            </div>
+            <div class="stage-right-meta">
+              <span class="stage-meta" id="hero-meta"></span>
+              <button id="btn-copy-hero" class="copy-mini spring-btn" type="button">Sao chép</button>
+            </div>
           </div>
 
-          <div class="meter-inline" title="Mức âm thanh game (WASAPI Loopback)">
-            <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M12 2a3 3 0 0 0-3 3v7a3 3 0 0 0 6 0V5a3 3 0 0 0-3-3Z"/><path d="M19 10v2a7 7 0 0 1-14 0v-2"/></svg>
-            <div class="meter-track"><div class="meter-fill" id="audio-meter"></div></div>
+          <div class="hero-body">
+            <div class="hero-orig" id="hero-orig"></div>
+            <div class="hero-trans" id="hero-trans">
+              Chọn đúng app hoặc trình duyệt đang chạy game ở phía trên, rồi bấm Tự nhận Sub hoặc Bắt đầu dịch (F8).
+            </div>
           </div>
 
-          <button class="region-chip auto spring-btn" id="region-badge" type="button" title="Bấm để tự nhận diện vùng phụ đề ngay">
-            Tự nhận Sub: Sẵn sàng
-          </button>
+          <div class="audio-glow-track" title="Mức âm thanh game (WASAPI)">
+            <div class="audio-glow-fill" id="audio-meter"></div>
+          </div>
         </div>
 
-        <!-- 2-Column Visual Workspace -->
-        <div class="workspace-grid">
-          <!-- Left: Live Subtitle Monitor + Live Cards -->
-          <div class="stage-col">
-            <div class="hero-stage">
-              <div class="stage-top">
-                <div class="stage-badges">
-                  <span class="stage-label">Bản dịch trực tiếp</span>
-                  <span class="live-source-pill" id="hero-source-pill" style="display:none;">OCR</span>
-                </div>
-                <span class="stage-meta" id="hero-meta">Chờ hội thoại...</span>
-              </div>
-              <div class="hero-body">
-                <div class="hero-orig" id="hero-orig"></div>
-                <div class="hero-trans" id="hero-trans">
-                  Bấm <b>Bắt đầu dịch (F8)</b> để app tự tìm game &amp; đọc phụ đề ngay — không cần căn chỉnh thủ công.
-                </div>
-              </div>
-              <div class="stage-footer">
-                <span class="stage-tip" id="hero-focus-note">Chế độ thông minh tự lọc chữ HUD/logo góc màn hình</span>
-                <button id="btn-copy-hero" class="copy-mini spring-btn" type="button" title="Sao chép bản dịch hiện tại">Sao chép</button>
-              </div>
+        <!-- Fluid History Stream -->
+        <div class="feed-panel">
+          <div class="feed-header">
+            <div class="feed-title-wrap">
+              <span>Lịch sử hội thoại</span>
+              <span class="count-badge" id="log-count">0</span>
             </div>
-
-            <!-- Visual Quick-State Cards (No empty dead space) -->
-            <div class="summary-cards">
-              <div class="mini-card">
-                <div class="mini-label">Tự động nhận Sub</div>
-                <div class="mini-val" id="card-auto-val">Bật (Thông minh)</div>
-                <div class="mini-sub">Tự co khung theo dòng chữ thật</div>
-              </div>
-              <div class="mini-card">
-                <div class="mini-label">Khóa cửa sổ Game</div>
-                <div class="mini-val" id="card-target-val">Chờ bắt game</div>
-                <div class="mini-sub">Alt+Tab ra ngoài sẽ tự tạm dừng</div>
-              </div>
-              <div class="mini-card">
-                <div class="mini-label">Lồng tiếng</div>
-                <div class="mini-val" id="card-voice-val">Bật • 1.15x</div>
-                <div class="mini-sub">Google TTS miễn phí vô hạn</div>
-              </div>
-            </div>
+            <button id="btn-clear-log" class="soft-mini-btn spring-btn" type="button">Xóa</button>
           </div>
-
-          <!-- Right: Live Conversation Stream -->
-          <div class="feed-panel">
-            <div class="feed-header">
-              <div class="feed-title-wrap">
-                <span>Nhật ký hội thoại</span>
-                <span class="count-badge" id="log-count">0 câu</span>
-              </div>
-              <button id="btn-clear-log" class="clear-btn spring-btn" type="button">Xóa</button>
-            </div>
-            <div class="history-feed" id="history-feed">
-              <div class="history-empty" id="history-empty">
-                <div class="empty-icon">💬</div>
-                <div class="empty-title">Chưa có câu thoại nào</div>
-                <div class="empty-desc">Khi phụ đề game xuất hiện, bản gốc và bản dịch sẽ xếp dòng gọn gàng tại đây. Bấm vào từng dòng để sao chép nhanh.</div>
-              </div>
-            </div>
+          <div class="history-feed" id="history-feed">
+            <div class="history-empty" id="history-empty">Chờ câu thoại đầu tiên...</div>
           </div>
         </div>
       </section>
@@ -195,42 +162,32 @@
       <!-- Page 2: Capture & AI Settings -->
       <section class="page" id="page-engines">
         <div class="settings-group">
-          <div class="group-title">Tự nhận diện Phụ đề &amp; Khóa cửa sổ Game</div>
+          <div class="group-title">Nhận diện phụ đề &amp; Khóa cửa sổ</div>
           <div class="setting-row">
             <div class="setting-info">
-              <div class="setting-name">Tự động nhận diện Sub không cần căn chỉnh</div>
-              <div class="setting-desc">Bật F8 là app tự tìm dải phụ đề dưới màn hình và tự co sát dòng chữ ngay khi thoại hiện lên</div>
+              <div class="setting-name">Tự nhận diện phụ đề không cần căn chỉnh</div>
+              <div class="setting-desc">Quét dải dưới của app đã chọn và tự co khung sát dòng phụ đề thật</div>
             </div>
             <label class="ios-switch"><input type="checkbox" id="auto_subtitle_mode" /><span class="slider"></span></label>
           </div>
           <div class="setting-row">
             <div class="setting-info">
-              <div class="setting-name">Lọc bỏ HUD &amp; Logo góc màn hình</div>
-              <div class="setting-desc">Tự loại bỏ hướng dẫn phím rìa màn hình và logo góc phải dưới khi quét vùng rộng</div>
+              <div class="setting-name">Lọc bỏ HUD rìa &amp; Logo góc màn hình</div>
+              <div class="setting-desc">Loại bỏ hướng dẫn phím bấm bên lề và watermark góc phải dưới</div>
             </div>
             <label class="ios-switch"><input type="checkbox" id="smart_subtitle_filter" /><span class="slider"></span></label>
           </div>
           <div class="setting-row">
             <div class="setting-info">
-              <div class="setting-name">Cửa sổ Game mục tiêu</div>
-              <div class="setting-desc">Khóa vào đúng ứng dụng game để tránh đọc nhầm khi bạn chuyển tab</div>
-            </div>
-            <div class="inline-control">
-              <select id="target_process"></select>
-              <button id="btn-refresh-windows" class="clear-btn spring-btn" type="button">Làm mới</button>
-            </div>
-          </div>
-          <div class="setting-row">
-            <div class="setting-info">
-              <div class="setting-name">Tạm dừng OCR khi Alt+Tab sang app khác</div>
-              <div class="setting-desc">Chỉ hoạt động khi đã khóa Cửa sổ Game mục tiêu ở trên</div>
+              <div class="setting-name">Chỉ đọc khi đang ở đúng app đã chọn</div>
+              <div class="setting-desc">Bật để tự tạm dừng OCR khi bạn Alt+Tab sang tab khác</div>
             </div>
             <label class="ios-switch"><input type="checkbox" id="only_when_game_focused" /><span class="slider"></span></label>
           </div>
           <div class="setting-row">
             <div class="setting-info">
               <div class="setting-name">Công nghệ OCR &amp; Chu kỳ quét</div>
-              <div class="setting-desc">Windows Native OCR chạy offline mượt, miễn phí</div>
+              <div class="setting-desc">Windows Native OCR chạy offline mượt và miễn phí</div>
             </div>
             <div class="inline-control">
               <select id="ocr_engine">
@@ -240,7 +197,7 @@
               </select>
               <label class="field-chip">
                 <span>Quét</span>
-                <input type="number" id="ocr_interval_ms" min="150" max="3000" step="50" style="width:68px;" />
+                <input type="number" id="ocr_interval_ms" min="150" max="3000" step="50" style="width:62px;" />
                 <em>ms</em>
               </label>
             </div>
@@ -248,7 +205,7 @@
         </div>
 
         <div class="settings-group">
-          <div class="group-title">Âm thanh Game (WASAPI) &amp; Nhận diện Giọng nói</div>
+          <div class="group-title">Âm thanh Game (WASAPI) &amp; Giọng nói</div>
           <div class="setting-row">
             <div class="setting-info">
               <div class="setting-name">Thiết bị âm thanh game</div>
@@ -256,7 +213,7 @@
             </div>
             <div class="inline-control">
               <select id="audio_device_name"></select>
-              <button id="btn-refresh-audio" class="clear-btn spring-btn" type="button">Làm mới</button>
+              <button id="btn-refresh-audio" class="soft-mini-btn spring-btn" type="button">Làm mới</button>
             </div>
           </div>
           <div class="setting-row">
@@ -279,11 +236,11 @@
             <div class="inline-control">
               <label class="field-chip">
                 <span>Ngưỡng</span>
-                <input type="number" id="vad_energy_threshold" min="0.002" max="0.25" step="0.003" style="width:74px;" />
+                <input type="number" id="vad_energy_threshold" min="0.002" max="0.25" step="0.003" style="width:68px;" />
               </label>
               <label class="field-chip">
                 <span>Ngắt</span>
-                <input type="number" id="vad_silence_ms" min="200" max="2000" step="50" style="width:68px;" />
+                <input type="number" id="vad_silence_ms" min="200" max="2000" step="50" style="width:62px;" />
                 <em>ms</em>
               </label>
             </div>
@@ -291,7 +248,7 @@
           <div class="setting-row">
             <div class="setting-info">
               <div class="setting-name">Chống vọng lặp (Echo Gate)</div>
-              <div class="setting-desc">Tự ngắt thu game trong lúc app đang phát giọng lồng tiếng</div>
+              <div class="setting-desc">Tự ngắt thu game khi app đang đọc lồng tiếng</div>
             </div>
             <label class="ios-switch"><input type="checkbox" id="echo_gate_enabled" /><span class="slider"></span></label>
           </div>
@@ -302,7 +259,7 @@
           <div class="setting-row">
             <div class="setting-info">
               <div class="setting-name">Engine dịch</div>
-              <div class="setting-desc">Google Translate miễn phí mặc định, hoặc dùng AI key để dịch mượt theo ngữ cảnh</div>
+              <div class="setting-desc">Google Translate miễn phí mặc định, hoặc dùng AI key để dịch tự nhiên hơn</div>
             </div>
             <select id="translator_engine" class="setting-control">
               <option value="google_free">Google Translate (Miễn phí)</option>
@@ -316,26 +273,26 @@
             <div class="setting-info"><div class="setting-name">AI API Key</div></div>
             <div class="inline-control">
               <input type="password" id="ai_api_key" class="setting-control" placeholder="Chỉ cần nếu dùng Gemini / Groq / OpenAI" />
-              <button class="clear-btn eye-btn spring-btn" data-eye="ai_api_key" type="button" title="Hiện/ẩn key">Hiện</button>
+              <button class="soft-mini-btn eye-btn spring-btn" data-eye="ai_api_key" type="button">Hiện</button>
             </div>
           </div>
           <div class="setting-row">
             <div class="setting-info"><div class="setting-name">STT API Key (tùy chọn riêng)</div></div>
             <div class="inline-control">
               <input type="password" id="stt_api_key" class="setting-control" placeholder="Để trống nếu dùng chung AI API Key" />
-              <button class="clear-btn eye-btn spring-btn" data-eye="stt_api_key" type="button" title="Hiện/ẩn key">Hiện</button>
+              <button class="soft-mini-btn eye-btn spring-btn" data-eye="stt_api_key" type="button">Hiện</button>
             </div>
           </div>
           <div class="setting-row">
             <div class="setting-info"><div class="setting-name">Model &amp; Base URL</div></div>
             <div class="inline-control">
               <input type="text" id="ai_model" placeholder="Model mặc định" style="width:155px;" />
-              <input type="text" id="ai_base_url" placeholder="Base URL (Ollama...)" style="width:175px;" />
+              <input type="text" id="ai_base_url" placeholder="Base URL (Ollama...)" style="width:170px;" />
             </div>
           </div>
           <div class="setting-row">
             <div class="setting-info"><div class="setting-name">Ngữ cảnh Game</div></div>
-            <input type="text" id="game_context" class="setting-control" placeholder="vd: Fatal Frame 2, kinh dị Nhật, xưng hô tự nhiên" />
+            <input type="text" id="game_context" class="setting-control" placeholder="vd: Fatal Frame 2, kinh dị Nhật" />
           </div>
           <div class="setting-row vertical">
             <div class="setting-name">Từ điển thuật ngữ riêng (Glossary — mỗi dòng 1 cặp Nguồn=Đích)</div>
@@ -373,7 +330,7 @@
         </div>
 
         <div class="settings-group">
-          <div class="group-title">Overlay phụ đề nổi (Khuyên dùng Game Borderless Windowed)</div>
+          <div class="group-title">Overlay phụ đề nổi (Game Borderless Windowed)</div>
           <div class="setting-row">
             <div class="setting-info"><div class="setting-name">Hiện khung phụ đề nổi trên game</div></div>
             <label class="ios-switch"><input type="checkbox" id="overlay_enabled" /><span class="slider"></span></label>
@@ -385,30 +342,30 @@
           <div class="setting-row">
             <div class="setting-info">
               <div class="setting-name">Kích thước &amp; Độ mờ nền Overlay</div>
-              <div class="setting-desc">Độ mờ từ 60 (trong suốt nhẹ) đến 240 (đậm rõ)</div>
+              <div class="setting-desc">Độ mờ từ 60 đến 240</div>
             </div>
             <div class="inline-control">
               <label class="field-chip">
                 <span>Cỡ</span>
-                <input type="number" id="overlay_font_size" min="12" max="42" style="width:58px;" />
+                <input type="number" id="overlay_font_size" min="12" max="42" style="width:54px;" />
                 <em>px</em>
               </label>
               <label class="field-chip">
                 <span>Mờ</span>
-                <input type="number" id="overlay_bg_opacity" min="60" max="240" style="width:62px;" />
+                <input type="number" id="overlay_bg_opacity" min="60" max="240" style="width:58px;" />
               </label>
               <label class="field-chip">
                 <span>Rộng</span>
-                <input type="number" id="overlay_width" min="400" max="2000" step="20" style="width:68px;" />
+                <input type="number" id="overlay_width" min="400" max="2000" step="20" style="width:64px;" />
                 <em>px</em>
               </label>
             </div>
           </div>
           <div class="setting-row">
-            <div class="setting-info"><div class="setting-name">Kiểm tra &amp; Căn giữa Overlay</div></div>
+            <div class="setting-info"><div class="setting-name">Vị trí Overlay</div></div>
             <div class="inline-control">
-              <button id="btn-reset-ov" class="clear-btn spring-btn" type="button">Về giữa dưới</button>
-              <button id="btn-preview-ov" class="clear-btn spring-btn" type="button">Hiện thử Overlay</button>
+              <button id="btn-reset-ov" class="soft-mini-btn spring-btn" type="button">Về giữa dưới</button>
+              <button id="btn-preview-ov" class="soft-mini-btn spring-btn" type="button">Hiện thử Overlay</button>
             </div>
           </div>
         </div>
@@ -417,7 +374,7 @@
 
     <footer class="statusbar-wrap">
       <i class="sb-dot" id="sb-dot"></i>
-      <span class="statusbar" id="statusbar">Sẵn sàng — bấm Tự nhận Sub hoặc F8 để bắt đầu.</span>
+      <span class="statusbar" id="statusbar">Sẵn sàng — chọn game hoặc trình duyệt rồi bấm Tự nhận Sub.</span>
     </footer>
   </div>
 

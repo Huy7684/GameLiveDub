@@ -149,10 +149,16 @@ pub fn config_file_path() -> PathBuf {
 
 impl AppConfig {
     pub fn load_from(path: &Path) -> Self {
-        match fs::read_to_string(path) {
+        let mut cfg: Self = match fs::read_to_string(path) {
             Ok(raw) => serde_json::from_str(&raw).unwrap_or_default(),
             Err(_) => Self::default(),
+        };
+        // Clean up stale explorer.exe desktop lock if saved by an earlier build
+        if cfg.target_process.trim().eq_ignore_ascii_case("explorer.exe") {
+            cfg.target_process.clear();
+            cfg.ocr_region = OcrRegion::default();
         }
+        cfg
     }
 
     pub fn save_to(&self, path: &Path) -> Result<(), String> {
