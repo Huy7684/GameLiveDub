@@ -40,3 +40,7 @@ Workflow [build-windows.yml](.github/workflows/build-windows.yml) đã tích h�
 
 Free code signing provided by [SignPath.io](https://signpath.io), certificate by [SignPath Foundation](https://signpath.org).
 All release binaries are built exclusively on GitHub Actions from the `main` branch of `Huy7684/GameLiveDub` and submitted to SignPath for signing without manual local modification.
+
+## Privacy Policy
+
+GameLiveDub does not collect, store, or transmit telemetry or personal user data to the developer. Screen OCR runs locally via Windows Native OCR (`Windows.Media.Ocr`) by default; text or audio is only sent to external translation/TTS/AI services configured by the user (such as Google Translate/TTS or user-supplied API keys). All settings are stored locally on the user's device.
