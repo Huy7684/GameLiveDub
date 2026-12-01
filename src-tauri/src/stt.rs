@@ -36,22 +36,54 @@ fn pcm16_to_le_bytes(samples: &[i16]) -> Vec<u8> {
 
 fn google_speech_lang(code: &str) -> &'static str {
     match code {
+        "vi" => "vi-VN",
         "ja" => "ja-JP",
         "zh-CN" => "zh-CN",
         "zh-TW" => "zh-TW",
         "ko" => "ko-KR",
-        "vi" => "vi-VN",
+        "fr" => "fr-FR",
+        "de" => "de-DE",
+        "es" => "es-ES",
+        "pt" => "pt-BR",
+        "ru" => "ru-RU",
+        "it" => "it-IT",
+        "th" => "th-TH",
+        "id" => "id-ID",
+        "pl" => "pl-PL",
+        "tr" => "tr-TR",
+        "uk" => "uk-UA",
+        "ar" => "ar-SA",
+        "hi" => "hi-IN",
+        "nl" => "nl-NL",
         _ => "en-US",
     }
 }
 
 fn whisper_lang(code: &str) -> Option<&'static str> {
     match code {
-        "en" => Some("en"),
-        "ja" => Some("ja"),
+        "en" | "vi" | "ja" | "ko" | "fr" | "de" | "es" | "pt" | "ru" | "it" | "th" | "id"
+        | "pl" | "tr" | "uk" | "ar" | "hi" | "nl" => Some(match code {
+            "en" => "en",
+            "vi" => "vi",
+            "ja" => "ja",
+            "ko" => "ko",
+            "fr" => "fr",
+            "de" => "de",
+            "es" => "es",
+            "pt" => "pt",
+            "ru" => "ru",
+            "it" => "it",
+            "th" => "th",
+            "id" => "id",
+            "pl" => "pl",
+            "tr" => "tr",
+            "uk" => "uk",
+            "ar" => "ar",
+            "hi" => "hi",
+            "nl" => "nl",
+            _ => "en",
+        }),
         "zh-CN" | "zh-TW" => Some("zh"),
-        "ko" => Some("ko"),
-        "vi" => Some("vi"),
         _ => None,
     }
 }

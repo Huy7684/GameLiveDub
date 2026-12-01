@@ -324,7 +324,7 @@ async fn process_extracted_text(
     started: Instant,
 ) {
     let normalized = normalize_text(&raw_text);
-    let cleaned = if cfg.source_lang == "en" || cfg.source_lang == "auto" {
+    let cleaned = if (cfg.source_lang == "en" || cfg.source_lang == "auto") && normalized.is_ascii() {
         crate::text_filter::fix_ocr_english_glitches(&normalized)
     } else {
         normalized

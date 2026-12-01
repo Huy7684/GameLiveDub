@@ -169,7 +169,7 @@ impl TranslatorEngine {
             return Ok(text.to_string());
         }
 
-        let prepped = if src == "en" || src == "auto" {
+        let prepped = if (src == "en" || src == "auto") && text.is_ascii() {
             crate::text_filter::fix_ocr_english_glitches(text)
         } else {
             text.to_string()

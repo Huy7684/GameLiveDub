@@ -356,10 +356,25 @@ fn create_win_ocr_engine(source_lang: &str) -> Result<windows::Media::Ocr::OcrEn
 
     let tag = match source_lang {
         "en" => Some("en-US"),
+        "vi" => Some("vi-VN"),
         "ja" => Some("ja-JP"),
         "zh-CN" => Some("zh-Hans-CN"),
         "zh-TW" => Some("zh-Hant-TW"),
         "ko" => Some("ko-KR"),
+        "fr" => Some("fr-FR"),
+        "de" => Some("de-DE"),
+        "es" => Some("es-ES"),
+        "pt" => Some("pt-BR"),
+        "ru" => Some("ru-RU"),
+        "it" => Some("it-IT"),
+        "th" => Some("th-TH"),
+        "id" => Some("id-ID"),
+        "pl" => Some("pl-PL"),
+        "tr" => Some("tr-TR"),
+        "uk" => Some("uk-UA"),
+        "ar" => Some("ar-SA"),
+        "hi" => Some("hi-IN"),
+        "nl" => Some("nl-NL"),
         _ => None,
     };
 
