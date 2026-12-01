@@ -68,6 +68,9 @@ pub struct AppConfig {
     pub ocr_interval_ms: u64,
     pub ocr_diff_threshold: f32,
     pub ocr_region: OcrRegion,
+    pub target_process: String,        // empty = any window
+    pub only_when_game_focused: bool,  // pause OCR when user Alt+Tabs away
+    pub subtitle_contrast_boost: bool, // brighten light subtitles on dark backgrounds
 
     // Audio Loopback & STT
     pub audio_device_name: String, // empty = default output loopback
@@ -108,6 +111,9 @@ impl Default for AppConfig {
             ocr_interval_ms: 400,
             ocr_diff_threshold: 2.8,
             ocr_region: OcrRegion::default(),
+            target_process: String::new(),
+            only_when_game_focused: true,
+            subtitle_contrast_boost: true,
             audio_device_name: String::new(),
             stt_engine: "groq_whisper".into(),
             vad_energy_threshold: 0.015,

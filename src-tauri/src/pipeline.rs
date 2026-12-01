@@ -113,6 +113,11 @@ impl PipelineManager {
                     prev_luma = None;
                 }
 
+                if cfg.only_when_game_focused && !crate::window_focus::is_target_focused(&cfg.target_process) {
+                    tokio::time::sleep(interval).await;
+                    continue;
+                }
+
                 if cfg.ocr_region.is_valid() {
                     let region = cfg.ocr_region.clone();
                     let cap_res = tokio::task::spawn_blocking(move || ocr::capture_region_rgba(&region)).await;
@@ -126,6 +131,23 @@ impl PipelineManager {
                             };
 
                             if changed {
+                                // Wait briefly for fade-in subtitles to reach full opacity before OCR
+                                tokio::time::sleep(Duration::from_millis(180)).await;
+                                if stop_flag.load(Ordering::Relaxed) {
+                                    break;
+                                }
+                                let settle_region = cfg.ocr_region.clone();
+                                let (w, h, rgba, luma) = match tokio::task::spawn_blocking(move || {
+                                    ocr::capture_region_rgba(&settle_region)
+                                })
+                                .await
+                                {
+                                    Ok(Ok((sw, sh, srgba))) => {
+                                        let sluma = ocr::downsample_luma(&srgba, sw, sh);
+                                        (sw, sh, srgba, sluma)
+                                    }
+                                    _ => (w, h, rgba, luma),
+                                };
                                 prev_luma = Some(luma);
                                 let t0 = Instant::now();
                                 match ocr::run_ocr(&client, rgba, w, h, &cfg).await {

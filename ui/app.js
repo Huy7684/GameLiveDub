@@ -102,6 +102,9 @@ async function persistConfig() {
   if (activeMode) currentConfig.capture_mode = activeMode;
 
   currentConfig.ocr_interval_ms = Number(document.getElementById("ocr_interval_ms").value) || 400;
+  currentConfig.target_process = document.getElementById("target_process").value || "";
+  currentConfig.only_when_game_focused = document.getElementById("only_when_game_focused").checked;
+  currentConfig.subtitle_contrast_boost = document.getElementById("subtitle_contrast_boost").checked;
   currentConfig.vad_energy_threshold = Number(document.getElementById("vad_energy_threshold").value) || 0.015;
   currentConfig.vad_silence_ms = Number(document.getElementById("vad_silence_ms").value) || 450;
   currentConfig.echo_gate_enabled = document.getElementById("echo_gate_enabled").checked;
@@ -119,17 +122,56 @@ async function persistConfig() {
   currentConfig.overlay.width = Number(document.getElementById("overlay_width").value) || 860;
 
   await invoke("save_config", { cfg: currentConfig });
+  updateRegionBadge(currentConfig.ocr_region);
 }
 
 function updateRegionBadge(region) {
   const badge = document.getElementById("region-badge");
+  const target = (currentConfig?.target_process || "").trim();
   if (region && region.width >= 20 && region.height >= 20) {
-    badge.textContent = `OCR: ${region.width}×${region.height}`;
+    badge.textContent = target
+      ? `OCR: ${region.width}×${region.height} • ${target}`
+      : `OCR: ${region.width}×${region.height}`;
     badge.className = "region-chip ok";
   } else {
     badge.textContent = "Chưa chọn vùng (F10)";
     badge.className = "region-chip warn";
   }
+}
+
+async function refreshGameWindows(selectedExe) {
+  const sel = document.getElementById("target_process");
+  let windows = [];
+  try {
+    windows = await invoke("list_game_windows");
+  } catch (_) {}
+
+  sel.innerHTML = "";
+  const anyOpt = document.createElement("option");
+  anyOpt.value = "";
+  anyOpt.textContent = "Mọi cửa sổ (Không khóa theo app)";
+  sel.appendChild(anyOpt);
+
+  const seen = new Set();
+  for (const w of windows) {
+    const key = (w.exe_name || "").toLowerCase();
+    if (!key || seen.has(key)) continue;
+    seen.add(key);
+    const opt = document.createElement("option");
+    opt.value = w.exe_name;
+    const shortTitle = (w.title || "").slice(0, 34);
+    opt.textContent = shortTitle ? `${w.exe_name} — ${shortTitle}` : w.exe_name;
+    sel.appendChild(opt);
+  }
+
+  const wanted = (selectedExe || "").trim();
+  if (wanted && !seen.has(wanted.toLowerCase())) {
+    const savedOpt = document.createElement("option");
+    savedOpt.value = wanted;
+    savedOpt.textContent = `${wanted} (Đã lưu)`;
+    sel.appendChild(savedOpt);
+  }
+  sel.value = wanted;
 }
 
 async function refreshAudioDevices(selectedName) {
@@ -187,6 +229,8 @@ async function init() {
   setModeSegmented(currentConfig.capture_mode, false);
 
   document.getElementById("ocr_interval_ms").value = currentConfig.ocr_interval_ms;
+  document.getElementById("only_when_game_focused").checked = currentConfig.only_when_game_focused ?? true;
+  document.getElementById("subtitle_contrast_boost").checked = currentConfig.subtitle_contrast_boost ?? true;
   document.getElementById("vad_energy_threshold").value = currentConfig.vad_energy_threshold;
   document.getElementById("vad_silence_ms").value = currentConfig.vad_silence_ms;
   document.getElementById("echo_gate_enabled").checked = currentConfig.echo_gate_enabled;
@@ -204,6 +248,7 @@ async function init() {
   document.getElementById("overlay_bg_opacity").value = currentConfig.overlay.bg_opacity;
   document.getElementById("overlay_width").value = currentConfig.overlay.width;
 
+  await refreshGameWindows(currentConfig.target_process);
   updateRegionBadge(currentConfig.ocr_region);
   await refreshAudioDevices(currentConfig.audio_device_name);
 
@@ -252,6 +297,19 @@ document.getElementById("btn-run").addEventListener("click", async () => {
 
 document.getElementById("btn-mute").addEventListener("click", () => invoke("toggle_mute"));
 document.getElementById("btn-region").addEventListener("click", () => invoke("open_region_selector"));
+document.getElementById("btn-auto-region").addEventListener("click", async () => {
+  await persistConfig();
+  try {
+    const info = await invoke("auto_detect_subtitle_region");
+    document.getElementById("statusbar").textContent =
+      `Đã tự khoanh vùng Sub của ${info.exe_name} (${info.rect.width}×${info.rect.height} px) và bật dịch.`;
+  } catch (err) {
+    document.getElementById("statusbar").textContent = String(err);
+  }
+});
+document.getElementById("btn-refresh-windows").addEventListener("click", () => {
+  refreshGameWindows(currentConfig?.target_process || "");
+});
 document.getElementById("btn-lock").addEventListener("click", () => invoke("toggle_overlay_lock"));
 document.getElementById("btn-test").addEventListener("click", async () => {
   await persistConfig();
@@ -282,6 +340,13 @@ listen("region-updated", (ev) => {
   updateRegionBadge(ev.payload);
   document.getElementById("statusbar").textContent =
     `Đã lưu vùng OCR (${ev.payload.width}×${ev.payload.height} px) và tự động bật dịch.`;
+});
+
+listen("target-process-updated", async (ev) => {
+  const exe = String(ev.payload || "").trim();
+  if (currentConfig) currentConfig.target_process = exe;
+  await refreshGameWindows(exe);
+  if (currentConfig) updateRegionBadge(currentConfig.ocr_region);
 });
 
 listen("audio-level", (ev) => {

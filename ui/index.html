@@ -63,6 +63,11 @@
               <kbd>F10</kbd>
             </button>
 
+            <button id="btn-auto-region" class="tool-pill spring-btn" type="button" title="Tự nhận dải phụ đề dưới-giữa của game &amp; khóa vào cửa sổ game">
+              <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3v3M3 12h3M18 12h3"/><rect x="6" y="13" width="12" height="6" rx="1.5"/></svg>
+              <span>Tự nhận Sub</span>
+            </button>
+
             <button id="btn-mute" class="tool-pill spring-btn" type="button" title="Tắt / Bật tiếng lồng tiếng">
               <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polygon points="11 5 6 9 2 9 2 15 6 15 11 19 11 5"/><path d="M15.54 8.46a5 5 0 0 1 0 7.07"/></svg>
               <span id="mute-label">Tiếng: Bật</span>
@@ -162,6 +167,30 @@
               <div class="setting-desc">Khuyên dùng 350–500 ms để mượt FPS</div>
             </div>
             <input type="number" id="ocr_interval_ms" class="setting-control small" min="150" max="3000" step="50" />
+          </div>
+          <div class="setting-row">
+            <div class="setting-info">
+              <div class="setting-name">Cửa sổ Game mục tiêu</div>
+              <div class="setting-desc">Khóa OCR vào đúng game — tự tạm dừng khi bạn Alt+Tab sang app khác</div>
+            </div>
+            <div class="inline-control">
+              <select id="target_process"></select>
+              <button id="btn-refresh-windows" class="clear-btn spring-btn" type="button">Làm mới</button>
+            </div>
+          </div>
+          <div class="setting-row">
+            <div class="setting-info">
+              <div class="setting-name">Chỉ đọc phụ đề khi đang ở cửa sổ Game</div>
+              <div class="setting-desc">Bật để tránh đọc nhầm chữ khi chuyển tab trình duyệt, Discord, v.v.</div>
+            </div>
+            <label class="ios-switch"><input type="checkbox" id="only_when_game_focused" /><span class="slider"></span></label>
+          </div>
+          <div class="setting-row">
+            <div class="setting-info">
+              <div class="setting-name">Lọc tăng tương phản chữ phụ đề</div>
+              <div class="setting-desc">Làm nổi bật chữ phụ đề sáng và giảm nhiễu nền tối trước khi OCR</div>
+            </div>
+            <label class="ios-switch"><input type="checkbox" id="subtitle_contrast_boost" /><span class="slider"></span></label>
           </div>
         </div>
 
