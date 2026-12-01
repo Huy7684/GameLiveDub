@@ -1,7 +1,7 @@
 use crate::config::AppConfig;
 use parking_lot::Mutex;
 use reqwest::Client;
-use rodio::{Decoder, OutputStream, Sink};
+use rodio::{buffer::SamplesBuffer, Decoder, OutputStream, Sink, Source};
 use std::collections::{HashMap, VecDeque};
 use std::io::Cursor;
 use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
@@ -108,14 +108,20 @@ impl TtsEngine {
                                 sink = new_sink;
                             }
                         }
-                        if let Ok(source) = Decoder::new(Cursor::new(mp3)) {
-                            let effective_speed = if !interrupt && !sink.empty() {
-                                (speed * 1.12).clamp(0.75, 1.55)
-                            } else {
-                                speed.clamp(0.75, 1.65)
-                            };
-                            sink.set_volume(volume.clamp(0.0, 1.0));
-                            sink.set_speed(effective_speed);
+                        let effective_speed = if !interrupt && !sink.empty() {
+                            (speed * 1.10).clamp(0.75, 2.15)
+                        } else {
+                            speed.clamp(0.75, 2.05)
+                        };
+                        sink.set_volume(volume.clamp(0.0, 1.0));
+                        if let Some(voiced) = build_voiced_tts_source(&mp3, effective_speed) {
+                            sink.set_speed(1.0);
+                            sink.append(voiced);
+                            sink.play();
+                            depth_flag.store(sink.len(), Ordering::Relaxed);
+                            playing_flag.store(true, Ordering::Relaxed);
+                        } else if let Ok(source) = Decoder::new(Cursor::new(mp3)) {
+                            sink.set_speed(effective_speed.clamp(0.75, 1.65));
                             sink.append(source);
                             sink.play();
                             depth_flag.store(sink.len(), Ordering::Relaxed);
@@ -326,7 +332,7 @@ async fn speak_with_shared(
         cfg.target_lang.trim()
     };
     let vol = cfg.tts_volume as f32 / 100.0;
-    let speed = cfg.tts_speed.clamp(0.75, 1.65);
+    let speed = cfg.tts_speed.clamp(0.75, 2.05);
 
     // Prefetch up to 3 clauses concurrently so clause 0 plays immediately and clause 1..2 have 0ms gap
     let mut handles = Vec::with_capacity(chunks.len());
@@ -365,6 +371,235 @@ async fn speak_with_shared(
     Ok(())
 }
 
+const WARM_PITCH_FACTOR: f32 = 0.96;
+
+/// Strips dead leading/trailing MP3 silence and applies tiny anti-click edge fades.
+fn trim_silence_frames(samples: &[f32], channels: usize, sample_rate: u32) -> Vec<f32> {
+    let ch = channels.max(1);
+    let total_frames = samples.len() / ch;
+    let min_frames = (sample_rate as usize) / 10;
+    if total_frames <= min_frames {
+        return samples.to_vec();
+    }
+
+    let mut first_active = total_frames;
+    let mut last_active = 0usize;
+    for f in 0..total_frames {
+        let base = f * ch;
+        let peak = samples[base..base + ch]
+            .iter()
+            .fold(0.0f32, |m, s| m.max(s.abs()));
+        if peak >= 0.010 {
+            if first_active == total_frames {
+                first_active = f;
+            }
+            last_active = f;
+        }
+    }
+
+    if first_active >= last_active {
+        return samples.to_vec();
+    }
+
+    let pad_start = (sample_rate as usize) / 65;
+    let pad_end = (sample_rate as usize) / 40;
+    let start_f = first_active.saturating_sub(pad_start);
+    let end_f = (last_active + 1 + pad_end).min(total_frames);
+    if end_f.saturating_sub(start_f) <= min_frames {
+        return samples.to_vec();
+    }
+
+    let mut out = samples[start_f * ch..end_f * ch].to_vec();
+    let out_frames = out.len() / ch;
+    let fade_in = ((sample_rate as usize) / 200).min(out_frames / 4);
+    let fade_out = ((sample_rate as usize) / 125).min(out_frames / 4);
+    for i in 0..fade_in {
+        let g = i as f32 / fade_in.max(1) as f32;
+        for c in 0..ch {
+            out[i * ch + c] *= g;
+        }
+    }
+    for i in 0..fade_out {
+        let g = i as f32 / fade_out.max(1) as f32;
+        let f = out_frames - 1 - i;
+        for c in 0..ch {
+            out[f * ch + c] *= g;
+        }
+    }
+    out
+}
+
+/// Time-scales speech via WSOLA (50% Hann overlap-add with NCC phase alignment)
+/// so playback speeds up cleanly without turning the voice into a high-pitched chipmunk.
+fn wsola_stretch_frames(
+    samples: &[f32],
+    channels: usize,
+    sample_rate: u32,
+    tempo: f32,
+) -> Vec<f32> {
+    let ch = channels.max(1);
+    let tempo = tempo.clamp(0.70, 2.60);
+    if (tempo - 1.0).abs() < 0.02 {
+        return samples.to_vec();
+    }
+
+    let in_frames = samples.len() / ch;
+    let win_len = (((sample_rate as f32) * 0.036).round() as usize).max(64) & !1;
+    let syn_hop = win_len / 2;
+    if in_frames < win_len * 2 {
+        return samples.to_vec();
+    }
+
+    let hann: Vec<f32> = (0..win_len)
+        .map(|i| 0.5 * (1.0 - ((2.0 * std::f32::consts::PI * (i as f32)) / (win_len as f32)).cos()))
+        .collect();
+
+    let mut mono = Vec::with_capacity(in_frames);
+    let inv_ch = 1.0 / ch as f32;
+    for f in 0..in_frames {
+        let base = f * ch;
+        let sum: f32 = samples[base..base + ch].iter().sum();
+        mono.push(sum * inv_ch);
+    }
+
+    let est_out_frames = ((in_frames as f32 / tempo).ceil() as usize) + win_len * 2;
+    let mut out = vec![0.0f32; est_out_frames * ch];
+
+    // Block 0
+    for i in 0..win_len {
+        let w = hann[i];
+        for c in 0..ch {
+            out[i * ch + c] += samples[i * ch + c] * w;
+        }
+    }
+
+    let search_rad = ((sample_rate as f32) * 0.012).round() as usize;
+    let ana_hop_f = (syn_hop as f32) * tempo;
+    let max_start = in_frames - win_len;
+
+    let mut nat_pos = syn_hop;
+    let mut out_pos = syn_hop;
+    let mut k = 1usize;
+
+    loop {
+        let nom_pos = (k as f32 * ana_hop_f).round() as usize;
+        if nom_pos > max_start || nat_pos + syn_hop > in_frames {
+            break;
+        }
+
+        let search_lo = nom_pos.saturating_sub(search_rad);
+        let search_hi = (nom_pos + search_rad).min(max_start);
+
+        let ref_e: f32 = (0..syn_hop)
+            .step_by(2)
+            .map(|i| {
+                let v = mono[nat_pos + i];
+                v * v
+            })
+            .sum();
+
+        let best_pos = if ref_e <= 1e-6 {
+            nom_pos
+        } else {
+            let mut best_idx = nom_pos;
+            let mut best_score = f32::NEG_INFINITY;
+            for cand in search_lo..=search_hi {
+                let mut dot = 0.0f32;
+                let mut cand_e = 0.0f32;
+                for i in (0..syn_hop).step_by(2) {
+                    let r = mono[nat_pos + i];
+                    let x = mono[cand + i];
+                    dot += r * x;
+                    cand_e += x * x;
+                }
+                let denom = (ref_e * cand_e).sqrt() + 1e-6;
+                let score = dot / denom;
+                if score > best_score {
+                    best_score = score;
+                    best_idx = cand;
+                }
+            }
+            best_idx
+        };
+
+        let needed = (out_pos + win_len) * ch;
+        if out.len() < needed {
+            out.resize(needed, 0.0);
+        }
+        for i in 0..win_len {
+            let w = hann[i];
+            for c in 0..ch {
+                out[(out_pos + i) * ch + c] += samples[(best_pos + i) * ch + c] * w;
+            }
+        }
+
+        nat_pos = best_pos + syn_hop;
+        out_pos += syn_hop;
+        k += 1;
+    }
+
+    out.truncate((out_pos + syn_hop).min(out.len() / ch) * ch);
+    out
+}
+
+/// Applies gentle high-shelf warmth (~-2.4 dB above 2.4 kHz), smooth RMS leveling,
+/// and soft peak limiting so synthetic TTS voices sound warmer and less fatiguing.
+fn shape_voice_tone(samples: &mut [f32], channels: usize, sample_rate: u32) {
+    let ch = channels.max(1);
+    if samples.is_empty() {
+        return;
+    }
+
+    let lp_alpha =
+        1.0 - (-2.0 * std::f32::consts::PI * 2400.0 / (sample_rate.max(8000) as f32)).exp();
+    let mut lp_state = vec![0.0f32; ch];
+    let mut sum_sq = 0.0f64;
+
+    for frame in samples.chunks_exact_mut(ch) {
+        for (c, s) in frame.iter_mut().enumerate() {
+            lp_state[c] += lp_alpha * (*s - lp_state[c]);
+            let warm = 0.76 * *s + 0.24 * lp_state[c];
+            *s = warm;
+            sum_sq += (warm as f64) * (warm as f64);
+        }
+    }
+
+    let rms = (sum_sq / (samples.len() as f64)).sqrt() as f32;
+    let gain = if rms > 0.01 {
+        (0.16 / rms).clamp(0.85, 1.60)
+    } else {
+        1.0
+    };
+
+    for s in samples.iter_mut() {
+        let mut x = *s * gain;
+        if x.abs() > 0.90 {
+            x = x.signum() * (0.90 + 0.08 * ((x.abs() - 0.90) / 0.08).tanh());
+        }
+        *s = x.clamp(-0.98, 0.98);
+    }
+}
+
+fn build_voiced_tts_source(mp3: &[u8], target_speed: f32) -> Option<SamplesBuffer<f32>> {
+    let cursor = Cursor::new(mp3.to_vec());
+    let decoder = Decoder::new(cursor).ok()?;
+    let channels = decoder.channels().max(1);
+    let sample_rate = decoder.sample_rate().max(8000);
+    let raw: Vec<f32> = decoder.map(|s| (s as f32) / 32768.0).collect();
+    if raw.is_empty() {
+        return None;
+    }
+
+    let trimmed = trim_silence_frames(&raw, channels as usize, sample_rate);
+    let wsola_tempo = (target_speed / WARM_PITCH_FACTOR).clamp(0.70, 2.60);
+    let mut stretched = wsola_stretch_frames(&trimmed, channels as usize, sample_rate, wsola_tempo);
+    shape_voice_tone(&mut stretched, channels as usize, sample_rate);
+    let warm_rate = ((sample_rate as f32) * WARM_PITCH_FACTOR)
+        .round()
+        .clamp(8000.0, 96000.0) as u32;
+    Some(SamplesBuffer::new(channels, warm_rate, stretched))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -375,5 +610,39 @@ mod tests {
         let chunks = split_tts_chunks(&long, 120);
         assert!(chunks.len() >= 2);
         assert!(chunks.iter().all(|c| c.chars().count() <= 120));
+    }
+
+    #[test]
+    fn wsola_stretch_150_preserves_duration_and_amplitude() {
+        let sr = 24000u32;
+        let len = sr as usize;
+        let input: Vec<f32> = (0..len)
+            .map(|i| {
+                let t = i as f32 / sr as f32;
+                0.4 * (2.0 * std::f32::consts::PI * 190.0 * t).sin()
+                    + 0.2 * (2.0 * std::f32::consts::PI * 380.0 * t).sin()
+            })
+            .collect();
+        let tempo = 1.50 / WARM_PITCH_FACTOR;
+        let mut out = wsola_stretch_frames(&input, 1, sr, tempo);
+        shape_voice_tone(&mut out, 1, sr);
+
+        let expected = (len as f32) / tempo;
+        assert!((out.len() as f32 - expected).abs() < expected * 0.08);
+        assert!(out.iter().all(|s| s.is_finite() && s.abs() <= 1.0));
+        let max_peak = out.iter().fold(0.0f32, |m, s| m.max(s.abs()));
+        assert!(max_peak > 0.15);
+    }
+
+    #[test]
+    fn silence_trim_strips_dead_padding_around_speech() {
+        let sr = 24000u32;
+        let mut buf = vec![0.0f32; sr as usize];
+        for i in (sr as usize / 4)..(3 * sr as usize / 4) {
+            buf[i] = 0.25 * ((i as f32) * 0.05).sin();
+        }
+        let trimmed = trim_silence_frames(&buf, 1, sr);
+        assert!(trimmed.len() < buf.len() * 2 / 3);
+        assert!(trimmed.len() > sr as usize / 3);
     }
 }

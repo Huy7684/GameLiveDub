@@ -110,7 +110,7 @@ pub struct AppConfig {
     pub dubbing_enabled: bool,
     pub tts_engine: String, // "google_tts"
     pub tts_volume: u8,     // 0..100
-    pub tts_speed: f32,     // 0.8..1.6
+    pub tts_speed: f32,     // 0.8..2.0
     pub interrupt_previous_tts: bool,
 
     // Overlay
@@ -152,7 +152,7 @@ impl Default for AppConfig {
             dubbing_enabled: true,
             tts_engine: "google_tts".into(),
             tts_volume: 90,
-            tts_speed: 1.25,
+            tts_speed: 1.50,
             interrupt_previous_tts: false,
             overlay: OverlayConfig::default(),
             game_profiles: HashMap::new(),
