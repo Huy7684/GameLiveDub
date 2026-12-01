@@ -8,9 +8,103 @@ use std::sync::mpsc;
 use std::sync::OnceLock;
 use xcap::Monitor;
 
+#[cfg(windows)]
+fn capture_region_rgba_gdi(region: &OcrRegion) -> Option<(u32, u32, Vec<u8>)> {
+    use windows::Win32::Foundation::HWND;
+    use windows::Win32::Graphics::Gdi::{
+        BitBlt, CreateCompatibleBitmap, CreateCompatibleDC, DeleteDC, DeleteObject, GetDC,
+        GetDIBits, ReleaseDC, SelectObject, BITMAPINFO, BITMAPINFOHEADER, BI_RGB, DIB_RGB_COLORS,
+        SRCCOPY,
+    };
+    use windows::Win32::UI::WindowsAndMessaging::{
+        GetSystemMetrics, SM_CXVIRTUALSCREEN, SM_CYVIRTUALSCREEN, SM_XVIRTUALSCREEN,
+        SM_YVIRTUALSCREEN,
+    };
+
+    unsafe {
+        let vx = GetSystemMetrics(SM_XVIRTUALSCREEN);
+        let vy = GetSystemMetrics(SM_YVIRTUALSCREEN);
+        let vw = GetSystemMetrics(SM_CXVIRTUALSCREEN);
+        let vh = GetSystemMetrics(SM_CYVIRTUALSCREEN);
+        if vw <= 0 || vh <= 0 {
+            return None;
+        }
+
+        let cap_x = region.left.clamp(vx, vx + vw - 1);
+        let cap_y = region.top.clamp(vy, vy + vh - 1);
+        let cap_w = (region.width as i32).min(vx + vw - cap_x).max(1);
+        let cap_h = (region.height as i32).min(vy + vh - cap_y).max(1);
+
+        let hdc_screen = GetDC(HWND::default());
+        if hdc_screen.is_invalid() {
+            return None;
+        }
+        let hdc_mem = CreateCompatibleDC(hdc_screen);
+        if hdc_mem.is_invalid() {
+            let _ = ReleaseDC(HWND::default(), hdc_screen);
+            return None;
+        }
+        let hbm = CreateCompatibleBitmap(hdc_screen, cap_w, cap_h);
+        if hbm.is_invalid() {
+            let _ = DeleteDC(hdc_mem);
+            let _ = ReleaseDC(HWND::default(), hdc_screen);
+            return None;
+        }
+
+        let old_obj = SelectObject(hdc_mem, hbm);
+        let blt_ok = BitBlt(hdc_mem, 0, 0, cap_w, cap_h, hdc_screen, cap_x, cap_y, SRCCOPY).is_ok();
+        let mut pixels = if blt_ok {
+            let mut bmi = BITMAPINFO {
+                bmiHeader: BITMAPINFOHEADER {
+                    biSize: std::mem::size_of::<BITMAPINFOHEADER>() as u32,
+                    biWidth: cap_w,
+                    biHeight: -cap_h,
+                    biPlanes: 1,
+                    biBitCount: 32,
+                    biCompression: BI_RGB.0,
+                    ..Default::default()
+                },
+                ..Default::default()
+            };
+            let mut buf = vec![0u8; (cap_w as usize) * (cap_h as usize) * 4];
+            let copied = GetDIBits(
+                hdc_mem,
+                hbm,
+                0,
+                cap_h as u32,
+                Some(buf.as_mut_ptr() as *mut std::ffi::c_void),
+                &mut bmi,
+                DIB_RGB_COLORS,
+            );
+            if copied > 0 {
+                for px in buf.chunks_exact_mut(4) {
+                    px.swap(0, 2);
+                    px[3] = 255;
+                }
+                Some(buf)
+            } else {
+                None
+            }
+        } else {
+            None
+        };
+
+        SelectObject(hdc_mem, old_obj);
+        let _ = DeleteObject(hbm);
+        let _ = DeleteDC(hdc_mem);
+        let _ = ReleaseDC(HWND::default(), hdc_screen);
+
+        pixels.take().map(|buf| (cap_w as u32, cap_h as u32, buf))
+    }
+}
+
 pub fn capture_region_rgba(region: &OcrRegion) -> Result<(u32, u32, Vec<u8>), String> {
     if !region.is_valid() {
         return Err("Invalid OCR region".into());
+    }
+    #[cfg(windows)]
+    if let Some(fast) = capture_region_rgba_gdi(region) {
+        return Ok(fast);
     }
     let monitors = Monitor::all().map_err(|e| format!("Monitor::all failed: {e}"))?;
     let mut chosen = None;

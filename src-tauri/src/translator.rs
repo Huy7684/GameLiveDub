@@ -344,7 +344,7 @@ impl TranslatorEngine {
     ) -> Result<String, String> {
         let resp = client
             .get("https://clients5.google.com/translate_a/t")
-            .timeout(std::time::Duration::from_millis(2400))
+            .timeout(std::time::Duration::from_millis(1500))
             .query(&[
                 ("client", "dict-chrome-ex"),
                 ("sl", src),
@@ -378,7 +378,7 @@ impl TranslatorEngine {
     ) -> Result<String, String> {
         let resp = client
             .get("https://translate.googleapis.com/translate_a/single")
-            .timeout(std::time::Duration::from_millis(2400))
+            .timeout(std::time::Duration::from_millis(1500))
             .query(&[
                 ("client", "gtx"),
                 ("sl", src),
@@ -423,6 +423,7 @@ impl TranslatorEngine {
         let pair = format!("{src_lang}|{dst}");
         let resp = client
             .get("https://api.mymemory.translated.net/get")
+            .timeout(std::time::Duration::from_millis(1600))
             .query(&[("q", text), ("langpair", pair.as_str())])
             .header("User-Agent", "Mozilla/5.0")
             .send()

@@ -334,7 +334,8 @@ async fn speak_with_shared(
     let vol = cfg.tts_volume as f32 / 100.0;
     let speed = cfg.tts_speed.clamp(0.75, 2.05);
 
-    // Prefetch up to 3 clauses concurrently so clause 0 plays immediately and clause 1..2 have 0ms gap
+    // Prefetch up to 3 clauses concurrently BEFORE acquiring the enqueue lock so slow HTTP
+    // never stalls subsequent sentences.
     let mut handles = Vec::with_capacity(chunks.len());
     for chunk in chunks {
         let c = client.clone();
@@ -345,12 +346,10 @@ async fn speak_with_shared(
         }));
     }
 
-    // Serialize appending chunks of the same sentence to the sink so queued sentences never interleave
-    let _guard = enqueue_lock.lock().await;
-
-    for (idx, h) in handles.into_iter().enumerate() {
+    let mut fetched_chunks = Vec::with_capacity(handles.len());
+    for h in handles {
         if muted.load(Ordering::Relaxed) || speech_gen.load(Ordering::Relaxed) != my_gen {
-            break;
+            return Ok(());
         }
         let bytes = h
             .await
@@ -359,6 +358,15 @@ async fn speak_with_shared(
             || muted.load(Ordering::Relaxed)
             || speech_gen.load(Ordering::Relaxed) != my_gen
         {
+            return Ok(());
+        }
+        fetched_chunks.push(bytes);
+    }
+
+    // Hold enqueue_lock only for instant channel sends so chunks of one sentence never interleave
+    let _guard = enqueue_lock.lock().await;
+    for (idx, bytes) in fetched_chunks.into_iter().enumerate() {
+        if muted.load(Ordering::Relaxed) || speech_gen.load(Ordering::Relaxed) != my_gen {
             break;
         }
         let _ = player_tx.send(PlayerCmd::Play {

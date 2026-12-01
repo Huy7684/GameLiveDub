@@ -88,8 +88,8 @@ impl AutoSubtitleTracker {
 
     fn should_probe_full_band(&self) -> bool {
         self.locked_norm.is_some()
-            && self.last_sub_at.elapsed() >= Duration::from_millis(1800)
-            && self.last_probe_at.elapsed() >= Duration::from_millis(1600)
+            && self.last_sub_at.elapsed() >= Duration::from_millis(4500)
+            && self.last_probe_at.elapsed() >= Duration::from_millis(3500)
     }
 
     fn mark_probe_run(&mut self) {
@@ -124,7 +124,7 @@ impl AutoSubtitleTracker {
 
         if was_probe {
             if let Some((lock0, lock1)) = self.locked_norm {
-                if full_center < lock0 - 0.04 || full_center > lock1 + 0.04 {
+                if alpha_cnt >= 10 && (full_center < lock0 - 0.04 || full_center > lock1 + 0.04) {
                     // Dialogue shifted to another area on screen -> unlock & track new band
                     self.locked_norm = None;
                     self.recent_bands.clear();
@@ -222,7 +222,10 @@ pub struct PipelineManager {
 impl PipelineManager {
     pub fn new(cfg: AppConfig) -> Self {
         let client = Client::builder()
-            .timeout(Duration::from_secs(15))
+            .connect_timeout(Duration::from_secs(3))
+            .timeout(Duration::from_secs(6))
+            .tcp_nodelay(true)
+            .pool_max_idle_per_host(4)
             .build()
             .unwrap_or_else(|_| Client::new());
 
@@ -368,6 +371,8 @@ impl PipelineManager {
         tauri::async_runtime::spawn(async move {
             let mut win_states: HashMap<u64, WindowScanState> = HashMap::new();
             let mut was_focus_paused = false;
+            let mut empty_ocr_streak: u32 = 0;
+            let mut last_ocr_ms: u64 = 0;
             let emit_guard = Arc::new(RealtimeEmitGuard::new());
 
             while !stop_flag.load(Ordering::Relaxed) {
@@ -377,6 +382,7 @@ impl PipelineManager {
 
                 if ocr_reset.swap(false, Ordering::Relaxed) {
                     win_states.clear();
+                    empty_ocr_streak = 0;
                 }
 
                 let target_locked = cur_hwnd != 0 || !cfg.target_process.trim().is_empty();
@@ -498,6 +504,8 @@ impl PipelineManager {
 
                                 match ocr::run_ocr(&client, rgba, w, h, &cfg, region.clone(), exclude_rects).await {
                                     Ok(outcome) if !outcome.text.trim().is_empty() => {
+                                        empty_ocr_streak = 0;
+                                        last_ocr_ms = t0.elapsed().as_millis() as u64;
                                         if cfg.auto_lock_subtitle_band {
                                             if let Some(full_band) = &full_band_opt {
                                                 let ws = win_states.entry(state_key).or_insert_with(WindowScanState::new);
@@ -542,7 +550,10 @@ impl PipelineManager {
                                             });
                                         }
                                     }
-                                    Ok(_) => {}
+                                    Ok(_) => {
+                                        empty_ocr_streak = empty_ocr_streak.saturating_add(1);
+                                        last_ocr_ms = t0.elapsed().as_millis() as u64;
+                                    }
                                     Err(err) => {
                                         let _ = app.emit("pipeline-error", format!("OCR error: {err}"));
                                     }
@@ -558,7 +569,13 @@ impl PipelineManager {
                     }
                 }
 
-                tokio::time::sleep(interval).await;
+                // Back off gently when moving empty scenery triggers heavy OCR so weak CPUs don't overheat/throttle
+                let adaptive_wait = if empty_ocr_streak >= 2 && last_ocr_ms >= 90 {
+                    interval + Duration::from_millis((last_ocr_ms / 2).min(180))
+                } else {
+                    interval
+                };
+                tokio::time::sleep(adaptive_wait).await;
             }
         });
     }
