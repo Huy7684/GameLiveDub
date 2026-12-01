@@ -55,7 +55,7 @@ pub fn capture_region_rgba(region: &OcrRegion) -> Result<(u32, u32, Vec<u8>), St
 
 pub fn downsample_luma(rgba: &[u8], width: u32, height: u32) -> Vec<u8> {
     let gw = 96usize;
-    let gh = 32usize;
+    let gh = 48usize;
     let mut out = Vec::with_capacity(gw * gh);
     if width == 0 || height == 0 || rgba.len() < (width * height * 4) as usize {
         return out;
@@ -175,18 +175,19 @@ pub fn select_subtitle_lines<'a>(
                 let cy = (line.y + line.height * 0.5) / img_h;
                 let is_narrow = line.width < img_w * 0.28;
 
-                // Drop corner watermarks or seekbar edge tags
+                // Drop corner watermarks, top-left radar notifications, and seekbar edge tags
                 if is_narrow
-                    && ((left_norm > 0.70 && cy > 0.74)
-                        || (cy < 0.16 && (right_norm < 0.26 || left_norm > 0.74)))
+                    && ((cy > 0.76 && (left_norm > 0.70 || right_norm < 0.28))
+                        || (cy < 0.18 && (right_norm < 0.30 || left_norm > 0.70)))
                 {
                     continue;
                 }
                 // Drop side-margin HUD button hints outside center subtitle column
-                if line.width < img_w * 0.26
-                    && (right_norm < 0.24 || left_norm > 0.76)
-                    && (cx < 0.18 || cx > 0.82)
-                {
+                if line.width < img_w * 0.28 && (cx < 0.20 || cx > 0.80) {
+                    continue;
+                }
+                // Drop small in-world wall signs / prop labels floating in middle-upper 3D scenes
+                if img_h >= 550.0 && cy >= 0.18 && cy <= 0.56 && line.width < img_w * 0.24 {
                     continue;
                 }
             }
@@ -194,11 +195,11 @@ pub fn select_subtitle_lines<'a>(
         candidates.push(line);
     }
 
-    if !spatial_filter || candidates.len() <= 1 || img_w < 720.0 {
+    if !spatial_filter || candidates.is_empty() || img_w < 720.0 {
         return candidates;
     }
 
-    // Group nearby lines vertically into subtitle blocks and keep the highest-scoring centered dialogue block
+    // Group nearby lines vertically into subtitle blocks and keep the highest-scoring dialogue block
     let mut sorted = candidates;
     sorted.sort_by(|a, b| a.y.total_cmp(&b.y));
 
@@ -227,8 +228,20 @@ pub fn select_subtitle_lines<'a>(
                     .map(|l| (l.x + l.width * 0.5) / img_w)
                     .sum::<f32>()
                     / cluster.len() as f32;
-                let center_score = (1.0 - (avg_cx - 0.5).abs() * 2.0).max(0.0);
-                (alpha.min(90) as f32) * (0.35 + center_score)
+                let avg_cy: f32 = cluster
+                    .iter()
+                    .map(|l| (l.y + l.height * 0.5) / img_h)
+                    .sum::<f32>()
+                    / cluster.len() as f32;
+                let max_w: f32 = cluster
+                    .iter()
+                    .map(|l| l.width)
+                    .fold(0.0f32, f32::max);
+
+                let lower_band_bonus = if avg_cy >= 0.55 { 2.6 } else { 1.0 };
+                let width_bonus = if max_w >= img_w * 0.24 { 1.3 } else { 0.7 };
+                let center_score = (1.0 - (avg_cx - 0.5).abs() * 2.2).max(0.05);
+                (alpha.min(100) as f32) * lower_band_bonus * width_bonus * (0.25 + center_score)
             };
             score(a).total_cmp(&score(b))
         })
@@ -828,14 +841,61 @@ mod tests {
 
     #[test]
     fn row_peak_diff_catches_thin_subtitle_in_broad_zone() {
-        let a = vec![20u8; 96 * 32];
+        let a = vec![20u8; 96 * 48];
         let mut b = a.clone();
-        // Thin 1-line subtitle appears only on row 30 (columns 28..68)
+        // Thin 1-line subtitle appears only on row 44 (columns 28..68)
         for x in 28..68 {
-            b[30 * 96 + x] = 220;
+            b[44 * 96 + x] = 220;
         }
         assert!(mean_luma_diff(&a, &b) < 3.0);
         assert!(peak_row_luma_diff(&a, &b) > 50.0);
+    }
+
+    #[test]
+    fn full_window_filter_handles_gta_and_top_rpg_dialogs() {
+        let scan = OcrRegion {
+            left: 192,
+            top: 54,
+            width: 1536,
+            height: 1015,
+        };
+        let gta_lines = vec![
+            OcrLineBox {
+                text: "Locations are marked on the Radar.".into(),
+                x: 10.0,
+                y: 25.0,
+                width: 310.0,
+                height: 20.0,
+            },
+            OcrLineBox {
+                text: "CAUTION ARMED GUARDS".into(),
+                x: 920.0,
+                y: 260.0,
+                width: 210.0,
+                height: 22.0,
+            },
+            OcrLineBox {
+                text: "Slow and steady, T. Slow and steady.".into(),
+                x: 520.0,
+                y: 960.0,
+                width: 490.0,
+                height: 24.0,
+            },
+        ];
+        let kept = select_subtitle_lines(&gta_lines, &scan, true, None);
+        assert_eq!(kept.len(), 1);
+        assert!(kept[0].text.contains("Slow and steady"));
+
+        let top_rpg = vec![OcrLineBox {
+            text: "Welcome to Pelican Town! Have a look around.".into(),
+            x: 420.0,
+            y: 120.0,
+            width: 700.0,
+            height: 26.0,
+        }];
+        let kept_top = select_subtitle_lines(&top_rpg, &scan, true, None);
+        assert_eq!(kept_top.len(), 1);
+        assert!(kept_top[0].text.contains("Pelican Town"));
     }
 
     #[test]
