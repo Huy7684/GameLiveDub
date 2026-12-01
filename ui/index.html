@@ -63,11 +63,6 @@
               <kbd>F10</kbd>
             </button>
 
-            <button id="btn-auto-region" class="tool-pill spring-btn" type="button" title="Tự nhận dải phụ đề dưới-giữa của game &amp; khóa vào cửa sổ game">
-              <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3v3M3 12h3M18 12h3"/><rect x="6" y="13" width="12" height="6" rx="1.5"/></svg>
-              <span>Tự nhận Sub</span>
-            </button>
-
             <button id="btn-mute" class="tool-pill spring-btn" type="button" title="Tắt / Bật tiếng lồng tiếng">
               <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polygon points="11 5 6 9 2 9 2 15 6 15 11 19 11 5"/><path d="M15.54 8.46a5 5 0 0 1 0 7.07"/></svg>
               <span id="mute-label">Tiếng: Bật</span>
@@ -168,30 +163,6 @@
             </div>
             <input type="number" id="ocr_interval_ms" class="setting-control small" min="150" max="3000" step="50" />
           </div>
-          <div class="setting-row">
-            <div class="setting-info">
-              <div class="setting-name">Cửa sổ Game mục tiêu</div>
-              <div class="setting-desc">Khóa OCR vào đúng game — tự tạm dừng khi bạn Alt+Tab sang app khác</div>
-            </div>
-            <div class="inline-control">
-              <select id="target_process"></select>
-              <button id="btn-refresh-windows" class="clear-btn spring-btn" type="button">Làm mới</button>
-            </div>
-          </div>
-          <div class="setting-row">
-            <div class="setting-info">
-              <div class="setting-name">Chỉ đọc phụ đề khi đang ở cửa sổ Game</div>
-              <div class="setting-desc">Bật để tránh đọc nhầm chữ khi chuyển tab trình duyệt, Discord, v.v.</div>
-            </div>
-            <label class="ios-switch"><input type="checkbox" id="only_when_game_focused" /><span class="slider"></span></label>
-          </div>
-          <div class="setting-row">
-            <div class="setting-info">
-              <div class="setting-name">Lọc tăng tương phản chữ phụ đề</div>
-              <div class="setting-desc">Làm nổi bật chữ phụ đề sáng và giảm nhiễu nền tối trước khi OCR</div>
-            </div>
-            <label class="ios-switch"><input type="checkbox" id="subtitle_contrast_boost" /><span class="slider"></span></label>
-          </div>
         </div>
 
         <div class="settings-group">
@@ -288,53 +259,6 @@
               <div class="setting-desc">Đọc to bản dịch ngay khi có hội thoại mới</div>
             </div>
             <label class="ios-switch"><input type="checkbox" id="dubbing_enabled" /><span class="slider"></span></label>
-          </div>
-          <div class="setting-row">
-            <div class="setting-info">
-              <div class="setting-name">Bộ tạo giọng đọc (TTS)</div>
-              <div class="setting-desc">Google + Biến điệu chạy sẵn mọi máy; Windows Offline cần gói giọng hệ thống</div>
-            </div>
-            <select id="tts_engine" class="setting-control">
-              <option value="google_tts">Google TTS + Biến điệu Tone (Miễn phí)</option>
-              <option value="windows_offline">Windows Speech Offline (SSML)</option>
-            </select>
-          </div>
-          <div class="setting-row">
-            <div class="setting-info">
-              <div class="setting-name">Giọng đọc Windows (nếu chọn Offline)</div>
-              <div class="setting-desc">Tự fallback về Google TTS nếu Windows chưa cài ngôn ngữ đích</div>
-            </div>
-            <div class="inline-control">
-              <select id="tts_voice"></select>
-              <button id="btn-refresh-voices" class="clear-btn spring-btn" type="button">Làm mới</button>
-            </div>
-          </div>
-          <div class="setting-row">
-            <div class="setting-info">
-              <div class="setting-name">Tone &amp; không khí Game</div>
-              <div class="setting-desc">Đổi sắc thái giọng theo thể loại game (kinh dị trầm chậm, hành động dứt khoát)</div>
-            </div>
-            <select id="tts_tone_preset" class="setting-control">
-              <option value="auto">Tự động nhận game &amp; hoàn cảnh</option>
-              <option value="horror">Kinh dị / U ám (Trầm, chậm)</option>
-              <option value="action">Hành động / Kịch tính (Nhanh, gắt)</option>
-              <option value="calm">Kể chuyện / Êm dịu (Ấm áp)</option>
-              <option value="neutral">Chuẩn (Giữ nguyên giọng gốc)</option>
-            </select>
-          </div>
-          <div class="setting-row">
-            <div class="setting-info">
-              <div class="setting-name">Cao độ giọng nền (<span id="pitch-val">0.0 st (Chuẩn)</span>)</div>
-              <div class="setting-desc">Kéo sang trái để giọng trầm hơn (Nam/U ám), sang phải để thanh hơn (Nữ/Trẻ)</div>
-            </div>
-            <input type="range" id="tts_pitch_semitones" min="-5.0" max="5.0" step="0.5" class="setting-control" />
-          </div>
-          <div class="setting-row">
-            <div class="setting-info">
-              <div class="setting-name">Tự đổi cảm xúc theo dấu câu &amp; âm lượng game</div>
-              <div class="setting-desc">Câu ... hạ giọng thì thầm; ! đọc hốt hoảng hơn; ? lên nhẹ cuối câu</div>
-            </div>
-            <label class="ios-switch"><input type="checkbox" id="tts_auto_emotion" /><span class="slider"></span></label>
           </div>
           <div class="setting-row">
             <div class="setting-info"><div class="setting-name">Âm lượng (<span id="vol-val">90</span>%)</div></div>

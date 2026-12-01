@@ -6,7 +6,6 @@ mod stt;
 mod text_filter;
 mod translator;
 mod tts;
-mod window_focus;
 
 use audio::AudioDeviceInfo;
 use config::{config_file_path, AppConfig, OcrRegion};
@@ -19,16 +18,6 @@ use tauri_plugin_global_shortcut::{GlobalShortcutExt, Shortcut, ShortcutState};
 
 struct AppState {
     pipeline: Arc<PipelineManager>,
-    pending_target_app: parking_lot::Mutex<Option<window_focus::ForegroundApp>>,
-}
-
-fn detect_likely_game_window() -> Option<window_focus::ForegroundApp> {
-    if let Some(fg) = window_focus::get_foreground_app() {
-        if !fg.exe_name.eq_ignore_ascii_case("gamelivedub.exe") {
-            return Some(fg);
-        }
-    }
-    window_focus::list_open_windows().into_iter().next()
 }
 
 fn sync_overlay_window(app: &AppHandle, cfg: &AppConfig) {
@@ -118,9 +107,6 @@ fn open_region_selector(app: AppHandle) {
 }
 
 fn do_open_region_selector(app: &AppHandle) {
-    if let Some(state) = app.try_state::<AppState>() {
-        *state.pending_target_app.lock() = detect_likely_game_window();
-    }
     if let Some(sel) = app.get_webview_window("selector") {
         let _ = sel.show();
         let _ = sel.set_focus();
@@ -134,75 +120,16 @@ fn set_ocr_region(app: AppHandle, state: State<'_, AppState>, region: OcrRegion)
     }
     let mut cfg = state.pipeline.cfg.write().clone();
     cfg.ocr_region = region.clone();
-    let bound_target = if cfg.target_process.trim().is_empty() {
-        state
-            .pending_target_app
-            .lock()
-            .take()
-            .map(|fg| fg.exe_name)
-    } else {
-        let _ = state.pending_target_app.lock().take();
-        None
-    };
-    if let Some(ref exe) = bound_target {
-        cfg.target_process = exe.clone();
-    }
     cfg.save_to(&config_file_path())?;
     *state.pipeline.cfg.write() = cfg;
     state.pipeline.reset_ocr_diff();
     let _ = app.emit("region-updated", region);
-    if let Some(exe) = bound_target {
-        let _ = app.emit("target-process-updated", exe);
-    }
 
     // Auto-start translation immediately after selecting OCR region so user doesn't have to press F8 again
     if !state.pipeline.is_running() {
         state.pipeline.start(app);
     }
     Ok(())
-}
-
-#[tauri::command]
-fn list_game_windows() -> Vec<window_focus::ForegroundApp> {
-    window_focus::list_open_windows()
-}
-
-#[tauri::command]
-fn auto_detect_subtitle_region(
-    app: AppHandle,
-    state: State<'_, AppState>,
-) -> Result<window_focus::ForegroundApp, String> {
-    let mut cfg = state.pipeline.cfg.write().clone();
-    let open = window_focus::list_open_windows();
-    let target = if !cfg.target_process.trim().is_empty() {
-        open.iter()
-            .find(|w| w.exe_name.eq_ignore_ascii_case(cfg.target_process.trim()))
-            .cloned()
-            .or_else(detect_likely_game_window)
-    } else {
-        detect_likely_game_window()
-    }
-    .ok_or_else(|| "Không tìm thấy cửa sổ game đang mở. Hãy mở game trước rồi thử lại.".to_string())?;
-
-    let band = window_focus::subtitle_band_for_window(&target.rect);
-    cfg.ocr_region = band.clone();
-    cfg.target_process = target.exe_name.clone();
-    cfg.save_to(&config_file_path())?;
-    *state.pipeline.cfg.write() = cfg;
-    state.pipeline.reset_ocr_diff();
-
-    let _ = app.emit("region-updated", &band);
-    let _ = app.emit("target-process-updated", &target.exe_name);
-
-    if !state.pipeline.is_running() {
-        state.pipeline.start(app);
-    }
-
-    Ok(window_focus::ForegroundApp {
-        exe_name: target.exe_name,
-        title: target.title,
-        rect: band,
-    })
 }
 
 #[tauri::command]
@@ -296,11 +223,6 @@ fn open_releases_page() {
 }
 
 #[tauri::command]
-fn list_tts_voices() -> Vec<tts::TtsVoiceInfo> {
-    tts::list_installed_windows_voices()
-}
-
-#[tauri::command]
 async fn test_voice_and_overlay(app: AppHandle, state: State<'_, AppState>) -> Result<(), String> {
     let cfg = state.pipeline.cfg.read().clone();
     if cfg.overlay.enabled {
@@ -309,55 +231,19 @@ async fn test_voice_and_overlay(app: AppHandle, state: State<'_, AppState>) -> R
             let _ = ov.show();
         }
     }
-    let win_title = window_focus::current_target_title(&cfg.target_process);
-    let auto_vibe = if cfg.tts_tone_preset == "auto" {
-        tts::detect_auto_scene_preset(&win_title, "", "", &cfg)
+    let sample = if cfg.target_lang == "en" {
+        "Hello! GameLiveDub is ready for live game translation and dubbing."
     } else {
-        cfg.tts_tone_preset.as_str()
+        "Xin chào! GameLiveDub đã sẵn sàng dịch và lồng tiếng trực tiếp cho game của bạn."
     };
-    let (orig, sample) = if cfg.target_lang == "en" {
-        if auto_vibe == "horror" {
-            (
-                "Wait... did you hear footsteps in the dark hall?",
-                "Wait... did you hear footsteps in the dark hall?",
-            )
-        } else {
-            (
-                "Watch out! They are coming!",
-                "Hello! GameLiveDub is ready for dynamic live dubbing!",
-            )
-        }
-    } else if auto_vibe == "horror" {
-        (
-            "Wait... did you hear something behind us?",
-            "Chờ đã... có tiếng bước chân ở ngay phía sau chúng ta...",
-        )
-    } else {
-        (
-            "Watch out! GameLiveDub is ready!",
-            "Chú ý! GameLiveDub đã sẵn sàng lồng tiếng theo đúng cảm xúc cảnh game!",
-        )
-    };
-    let mood = state
-        .pipeline
-        .tts
-        .speak_with_context(
-            &state.pipeline.client,
-            &win_title,
-            orig,
-            sample,
-            0.02,
-            &cfg,
-        )
-        .await?;
     let event = SubtitleEvent {
-        source_tag: format!("TEST • {mood}"),
-        original_text: orig.into(),
+        source_tag: "TEST".into(),
+        original_text: "GameLiveDub voice & overlay check.".into(),
         translated_text: sample.into(),
         latency_ms: 0,
     };
     let _ = app.emit("subtitle", event);
-    Ok(())
+    state.pipeline.tts.speak(&state.pipeline.client, sample, &cfg).await
 }
 
 fn register_shortcut(app: &AppHandle, key_str: &str, action: impl Fn(&AppHandle) + Send + Sync + 'static) {
@@ -379,7 +265,6 @@ pub fn run() {
         .plugin(tauri_plugin_global_shortcut::Builder::new().build())
         .manage(AppState {
             pipeline: pipeline.clone(),
-            pending_target_app: parking_lot::Mutex::new(None),
         })
         .setup(move |app| {
             let handle = app.handle().clone();
@@ -463,7 +348,6 @@ pub fn run() {
             get_config,
             save_config,
             list_audio_devices,
-            list_tts_voices,
             get_status,
             toggle_running,
             toggle_mute,
@@ -471,8 +355,6 @@ pub fn run() {
             open_region_selector,
             set_ocr_region,
             cancel_region_selector,
-            list_game_windows,
-            auto_detect_subtitle_region,
             overlay_moved,
             preview_overlay,
             test_voice_and_overlay,

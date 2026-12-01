@@ -23,47 +23,6 @@ pub fn parse_glossary(raw: &str) -> Vec<(String, String)> {
         .collect()
 }
 
-pub fn unescape_html_entities(s: &str) -> String {
-    s.replace("&quot;", "\"")
-        .replace("&#39;", "'")
-        .replace("&apos;", "'")
-        .replace("&amp;", "&")
-        .replace("&lt;", "<")
-        .replace("&gt;", ">")
-        .replace("&nbsp;", " ")
-}
-
-/// Many games render subtitles/prompts in ALL CAPS; free machine translators
-/// often treat ALL CAPS words as acronyms or shouty proper nouns, so normalizing
-/// pure-uppercase ASCII lines to sentence case noticeably improves fluency.
-pub fn normalize_ocr_casing(s: &str) -> String {
-    let trimmed = s.trim();
-    let alpha_count = trimmed.chars().filter(|c| c.is_alphabetic()).count();
-    let has_lower = trimmed.chars().any(|c| c.is_lowercase());
-    let has_upper = trimmed.chars().any(|c| c.is_uppercase());
-    if alpha_count >= 4 && has_upper && !has_lower && trimmed.is_ascii() {
-        let mut out = String::with_capacity(trimmed.len());
-        let mut cap_next = true;
-        for ch in trimmed.chars() {
-            if ch.is_ascii_alphabetic() {
-                if cap_next {
-                    out.push(ch.to_ascii_uppercase());
-                    cap_next = false;
-                } else {
-                    out.push(ch.to_ascii_lowercase());
-                }
-            } else {
-                out.push(ch);
-                if matches!(ch, '.' | '!' | '?') {
-                    cap_next = true;
-                }
-            }
-        }
-        return out;
-    }
-    trimmed.to_string()
-}
-
 pub fn apply_glossary(text: &str, pairs: &[(String, String)]) -> String {
     let mut out = text.to_string();
     for (src, dst) in pairs {
@@ -134,25 +93,22 @@ impl TranslatorEngine {
             return Ok(text.to_string());
         }
 
-        let norm_input = normalize_ocr_casing(text);
-        let input = norm_input.as_str();
-
         let key = (
             cfg.translator_engine.clone(),
             src.to_string(),
             dst.to_string(),
-            input.to_string(),
+            text.to_string(),
         );
         if let Some(hit) = self.cache.lock().get(&key).cloned() {
             return Ok(hit);
         }
 
         let translated = match cfg.translator_engine.as_str() {
-            "gemini" => self.translate_gemini(client, input, cfg).await?,
-            "openai" | "groq" => self.translate_openai_compat(client, input, cfg).await?,
-            "ollama" => self.translate_ollama(client, input, cfg).await?,
+            "gemini" => self.translate_gemini(client, text, cfg).await?,
+            "openai" | "groq" => self.translate_openai_compat(client, text, cfg).await?,
+            "ollama" => self.translate_ollama(client, text, cfg).await?,
             _ => {
-                let raw = self.translate_free_cascade(client, input, src, dst).await?;
+                let raw = self.translate_free_cascade(client, text, src, dst).await?;
                 let pairs = parse_glossary(&cfg.glossary);
                 if pairs.is_empty() {
                     raw
@@ -162,7 +118,7 @@ impl TranslatorEngine {
             }
         };
 
-        let cleaned = unescape_html_entities(translated.trim()).trim().to_string();
+        let cleaned = translated.trim().to_string();
         if !cleaned.is_empty() {
             let mut cache = self.cache.lock();
             let mut order = self.cache_order.lock();
@@ -532,15 +488,5 @@ mod tests {
 
         let auto_det = serde_json::json!([["Xin chào", "en"]]);
         assert_eq!(parse_clients5_json(&auto_det), "Xin chào");
-    }
-
-    #[test]
-    fn normalizes_all_caps_and_entities() {
-        assert_eq!(normalize_ocr_casing("FOLLOW ME NOW."), "Follow me now.");
-        assert_eq!(normalize_ocr_casing("Run away! Wait."), "Run away! Wait.");
-        assert_eq!(
-            unescape_html_entities("It&#39;s &quot;fine&quot; &amp; safe"),
-            "It's \"fine\" & safe"
-        );
     }
 }

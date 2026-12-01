@@ -92,7 +92,6 @@ struct OcrJob {
     width: u32,
     height: u32,
     source_lang: String,
-    contrast_boost: bool,
     reply: mpsc::Sender<Result<String, String>>,
 }
 
@@ -116,7 +115,6 @@ fn get_ocr_worker() -> &'static mpsc::Sender<OcrJob> {
                         job.width,
                         job.height,
                         &job.source_lang,
-                        job.contrast_boost,
                     );
                     let _ = job.reply.send(res);
                 }
@@ -244,83 +242,11 @@ fn bitmap_via_png_decoder(
 }
 
 #[cfg(windows)]
-fn enhance_subtitle_bgra(bgra: &mut [u8]) {
-    for px in bgra.chunks_exact_mut(4) {
-        let b = px[0] as u32;
-        let g = px[1] as u32;
-        let r = px[2] as u32;
-        let luma = (r * 77 + g * 150 + b * 29) >> 8;
-        if luma >= 150 {
-            px[0] = (b + 48).min(255) as u8;
-            px[1] = (g + 48).min(255) as u8;
-            px[2] = (r + 48).min(255) as u8;
-        } else if luma < 110 {
-            px[0] = (b >> 1) as u8;
-            px[1] = (g >> 1) as u8;
-            px[2] = (r >> 1) as u8;
-        }
-    }
-}
-
-#[cfg(windows)]
-fn extract_clean_lines(res: &windows::Media::Ocr::OcrResult) -> Result<String, String> {
-    if let Ok(lines) = res.Lines() {
-        let mut kept: Vec<String> = Vec::new();
-        for line in &lines {
-            let line_text = line
-                .Text()
-                .map_err(|e| format!("OcrLine::Text failed: {e}"))?
-                .to_string_lossy();
-            let trimmed = line_text.trim();
-            if trimmed.is_empty() {
-                continue;
-            }
-            // Drop single-character non-alphanumeric HUD icons/artifacts
-            if trimmed.chars().count() == 1
-                && !trimmed.chars().all(|c| c.is_alphanumeric())
-            {
-                continue;
-            }
-
-            // Skip tiny watermark/HUD text (<11px tall) based on word bounding boxes
-            let mut max_h: f32 = 0.0;
-            let mut saw_box = false;
-            if let Ok(words) = line.Words() {
-                for word in &words {
-                    if let Ok(rect) = word.BoundingRect() {
-                        saw_box = true;
-                        if rect.Height > max_h {
-                            max_h = rect.Height;
-                        }
-                    }
-                }
-            }
-            if saw_box && max_h < 11.0 {
-                continue;
-            }
-            kept.push(trimmed.to_string());
-        }
-        return Ok(kept
-            .join(" ")
-            .split_whitespace()
-            .collect::<Vec<_>>()
-            .join(" "));
-    }
-
-    let text = res
-        .Text()
-        .map_err(|e| format!("OcrResult::Text failed: {e}"))?
-        .to_string_lossy();
-    Ok(text.split_whitespace().collect::<Vec<_>>().join(" "))
-}
-
-#[cfg(windows)]
 fn windows_ocr_rgba_on_mta(
     rgba: &[u8],
     width: u32,
     height: u32,
     source_lang: &str,
-    contrast_boost: bool,
 ) -> Result<String, String> {
     // Convert RGBA8 -> BGRA8 for Windows Imaging
     let mut bgra = Vec::with_capacity(rgba.len());
@@ -329,9 +255,6 @@ fn windows_ocr_rgba_on_mta(
         bgra.push(px[1]);
         bgra.push(px[0]);
         bgra.push(px[3]);
-    }
-    if contrast_boost {
-        enhance_subtitle_bgra(&mut bgra);
     }
 
     let software_bitmap = match bitmap_from_bgra_buffer(&bgra, width, height) {
@@ -347,7 +270,11 @@ fn windows_ocr_rgba_on_mta(
         .get()
         .map_err(|e| format!("RecognizeAsync.get failed: {e}"))?;
 
-    extract_clean_lines(&res)
+    let text = res
+        .Text()
+        .map_err(|e| format!("OcrResult::Text failed: {e}"))?
+        .to_string_lossy();
+    Ok(text.split_whitespace().collect::<Vec<_>>().join(" "))
 }
 
 #[cfg(windows)]
@@ -356,7 +283,6 @@ pub fn windows_ocr_rgba(
     width: u32,
     height: u32,
     source_lang: String,
-    contrast_boost: bool,
 ) -> Result<String, String> {
     let (reply_tx, reply_rx) = mpsc::channel();
     get_ocr_worker()
@@ -365,7 +291,6 @@ pub fn windows_ocr_rgba(
             width,
             height,
             source_lang,
-            contrast_boost,
             reply: reply_tx,
         })
         .map_err(|e| format!("OCR worker send error: {e}"))?;
@@ -380,7 +305,6 @@ pub fn windows_ocr_rgba(
     _width: u32,
     _height: u32,
     _source_lang: String,
-    _contrast_boost: bool,
 ) -> Result<String, String> {
     Err("Windows OCR is only supported on Windows".into())
 }
@@ -406,8 +330,7 @@ pub async fn run_ocr(
         "openai_vision" => ocr_openai_vision(client, &rgba, width, height, cfg).await,
         _ => {
             let lang = cfg.source_lang.clone();
-            let boost = cfg.subtitle_contrast_boost;
-            tokio::task::spawn_blocking(move || windows_ocr_rgba(rgba, width, height, lang, boost))
+            tokio::task::spawn_blocking(move || windows_ocr_rgba(rgba, width, height, lang))
                 .await
                 .map_err(|e| format!("OCR join error: {e}"))?
         }

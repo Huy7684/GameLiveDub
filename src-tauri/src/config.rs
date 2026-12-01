@@ -68,9 +68,6 @@ pub struct AppConfig {
     pub ocr_interval_ms: u64,
     pub ocr_diff_threshold: f32,
     pub ocr_region: OcrRegion,
-    pub target_process: String,        // empty = any window
-    pub only_when_game_focused: bool,  // pause OCR when user Alt+Tabs away
-    pub subtitle_contrast_boost: bool, // brighten light subtitles on dark backgrounds
 
     // Audio Loopback & STT
     pub audio_device_name: String, // empty = default output loopback
@@ -92,13 +89,9 @@ pub struct AppConfig {
 
     // Live Dubbing (TTS)
     pub dubbing_enabled: bool,
-    pub tts_engine: String,       // "google_tts" | "windows_offline"
-    pub tts_voice: String,        // optional Windows voice display/id
-    pub tts_tone_preset: String,  // "auto" | "horror" | "action" | "calm" | "neutral"
-    pub tts_pitch_semitones: f32, // -5.0..+5.0 base pitch shift
-    pub tts_auto_emotion: bool,   // adapt rate/pitch/vol to punctuation & game RMS
-    pub tts_volume: u8,           // 0..100
-    pub tts_speed: f32,           // 0.8..1.6
+    pub tts_engine: String, // "google_tts"
+    pub tts_volume: u8,     // 0..100
+    pub tts_speed: f32,     // 0.8..1.6
     pub interrupt_previous_tts: bool,
 
     // Overlay
@@ -115,9 +108,6 @@ impl Default for AppConfig {
             ocr_interval_ms: 400,
             ocr_diff_threshold: 2.8,
             ocr_region: OcrRegion::default(),
-            target_process: String::new(),
-            only_when_game_focused: true,
-            subtitle_contrast_boost: true,
             audio_device_name: String::new(),
             stt_engine: "groq_whisper".into(),
             vad_energy_threshold: 0.015,
@@ -134,10 +124,6 @@ impl Default for AppConfig {
             glossary: String::new(),
             dubbing_enabled: true,
             tts_engine: "google_tts".into(),
-            tts_voice: String::new(),
-            tts_tone_preset: "auto".into(),
-            tts_pitch_semitones: 0.0,
-            tts_auto_emotion: true,
             tts_volume: 90,
             tts_speed: 1.15,
             interrupt_previous_tts: true,
