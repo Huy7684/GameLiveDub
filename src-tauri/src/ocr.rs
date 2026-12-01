@@ -87,6 +87,28 @@ pub fn mean_luma_diff(a: &[u8], b: &[u8]) -> f32 {
     sum as f32 / a.len() as f32
 }
 
+/// Detects localized single-line subtitle changes on any horizontal row of the 96x32 luma grid,
+/// even when total whole-box mean diff is tiny (< 1.5).
+pub fn peak_row_luma_diff(a: &[u8], b: &[u8]) -> f32 {
+    const GW: usize = 96;
+    if a.len() != b.len() || a.len() < GW {
+        return 255.0;
+    }
+    let mut max_row = 0.0f32;
+    for (ra, rb) in a.chunks_exact(GW).zip(b.chunks_exact(GW)) {
+        let row_sum: u64 = ra
+            .iter()
+            .zip(rb.iter())
+            .map(|(&x, &y)| x.abs_diff(y) as u64)
+            .sum();
+        let row_mean = row_sum as f32 / GW as f32;
+        if row_mean > max_row {
+            max_row = row_mean;
+        }
+    }
+    max_row
+}
+
 #[derive(Debug, Clone)]
 pub struct OcrLineBox {
     pub text: String,
@@ -802,6 +824,18 @@ mod tests {
         let kept = select_subtitle_lines(&lines, &scan, true, None);
         assert_eq!(kept.len(), 1);
         assert_eq!(kept[0].text, "The arms, the head,");
+    }
+
+    #[test]
+    fn row_peak_diff_catches_thin_subtitle_in_broad_zone() {
+        let a = vec![20u8; 96 * 32];
+        let mut b = a.clone();
+        // Thin 1-line subtitle appears only on row 30 (columns 28..68)
+        for x in 28..68 {
+            b[30 * 96 + x] = 220;
+        }
+        assert!(mean_luma_diff(&a, &b) < 3.0);
+        assert!(peak_row_luma_diff(&a, &b) > 50.0);
     }
 
     #[test]

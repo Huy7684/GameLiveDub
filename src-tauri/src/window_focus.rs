@@ -10,14 +10,14 @@ pub struct ForegroundApp {
     pub minimized: bool,
 }
 
-/// Optimal subtitle scan band inside a target window (x: 13%..87%, y: 55%..93%).
-/// Slices off left/right HUD margins and bottom media seekbars while catching both
-/// mid-lower cutscene captions (e.g. ~68% Y) and classic bottom subtitles (~85% Y).
+/// Optimal subtitle scan band inside a target window (x: 12%..88%, y: 58%..99%).
+/// Slices off side HUD/minimaps while catching mid-lower captions (~68% Y),
+/// standard subs (~85% Y), AND bottom-edge Rockstar/GTA subs (~95–98% Y).
 pub fn subtitle_scan_band(win: &OcrRegion) -> OcrRegion {
-    let w = (win.width as f32 * 0.74).round().max(260.0) as u32;
-    let h = (win.height as f32 * 0.38).round().max(130.0) as u32;
-    let left = win.left + ((win.width as f32 * 0.13).round() as i32);
-    let top = win.top + ((win.height as f32 * 0.55).round() as i32);
+    let w = (win.width as f32 * 0.76).round().max(260.0) as u32;
+    let h = (win.height as f32 * 0.41).round().max(140.0) as u32;
+    let left = win.left + ((win.width as f32 * 0.12).round() as i32);
+    let top = win.top + ((win.height as f32 * 0.58).round() as i32);
     OcrRegion {
         left,
         top,

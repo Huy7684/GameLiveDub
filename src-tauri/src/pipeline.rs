@@ -167,15 +167,18 @@ impl PipelineManager {
                     match cap_res {
                         Ok(Ok((w, h, rgba))) => {
                             let luma = ocr::downsample_luma(&rgba, w, h);
-                            let diff = match &prev_luma {
-                                Some(prev) => ocr::mean_luma_diff(prev, &luma),
-                                None => 255.0,
+                            let (diff, row_diff) = match &prev_luma {
+                                Some(prev) => (
+                                    ocr::mean_luma_diff(prev, &luma),
+                                    ocr::peak_row_luma_diff(prev, &luma),
+                                ),
+                                None => (255.0, 255.0),
                             };
 
-                            if diff >= cfg.ocr_diff_threshold {
+                            if diff >= cfg.ocr_diff_threshold || row_diff >= 6.5 {
                                 // Only wait briefly (~85ms) when subtle diff suggests a fade-in;
                                 // crisp dialogue switches (diff >= 7.5) run with 0ms settle lag.
-                                let (w, h, rgba, luma) = if diff < 7.5 {
+                                let (w, h, rgba, luma) = if diff < 7.5 && row_diff < 18.0 {
                                     tokio::time::sleep(Duration::from_millis(85)).await;
                                     if stop_flag.load(Ordering::Relaxed) {
                                         break;
