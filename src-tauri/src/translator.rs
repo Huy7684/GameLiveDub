@@ -63,6 +63,42 @@ pub fn normalize_ocr_casing(s: &str) -> String {
     trimmed.to_string()
 }
 
+pub fn polish_spoken_vietnamese(src_text: &str, vi_text: &str) -> String {
+    let s_low = src_text.trim().to_ascii_lowercase();
+    let v_trim = vi_text.trim();
+    if s_low == "hold on!" || s_low == "hold on." || s_low == "hold on" {
+        return "Chờ chút!".into();
+    }
+    if s_low == "hold up!" || s_low == "hold up." || s_low == "hold up" {
+        return "Khoan đã!".into();
+    }
+    if s_low == "take it easy." || s_low == "take it easy!" || s_low == "take it easy" {
+        return "Bình tĩnh nào.".into();
+    }
+    if s_low == "my bad." || s_low == "my bad!" || s_low == "my bad" {
+        return "Lỗi của tôi.".into();
+    }
+    if s_low == "come on!" || s_low == "c'mon!" {
+        return "Nhanh lên nào!".into();
+    }
+    if s_low == "watch out!" || s_low == "look out!" {
+        return "Coi chừng!".into();
+    }
+    if s_low == "move it!" || s_low == "let's move!" {
+        return "Đi mau lên!".into();
+    }
+    if s_low == "never mind." || s_low == "nevermind." {
+        return "Thôi bỏ đi.".into();
+    }
+    v_trim
+        .replace("Cái quái gì địa ngục", "Cái quái gì thế")
+        .replace("cái quái gì địa ngục", "cái quái gì thế")
+        .replace("Hãy làm cho nó dễ dàng", "Cứ bình tĩnh")
+        .replace("hãy làm cho nó dễ dàng", "cứ bình tĩnh")
+        .replace("Cái xấu của tôi", "Lỗi của tôi")
+        .replace("Bạn cá cược", "Chắc chắn rồi")
+}
+
 pub fn apply_glossary(text: &str, pairs: &[(String, String)]) -> String {
     let mut out = text.to_string();
     for (src, dst) in pairs {
@@ -133,7 +169,12 @@ impl TranslatorEngine {
             return Ok(text.to_string());
         }
 
-        let norm_input = normalize_ocr_casing(text);
+        let prepped = if src == "en" || src == "auto" {
+            crate::text_filter::fix_ocr_english_glitches(text)
+        } else {
+            text.to_string()
+        };
+        let norm_input = normalize_ocr_casing(&prepped);
         let input = norm_input.as_str();
 
         let key = (
@@ -162,6 +203,11 @@ impl TranslatorEngine {
         };
 
         let cleaned = unescape_html_entities(translated.trim()).trim().to_string();
+        let cleaned = if dst.eq_ignore_ascii_case("vi") && cfg.translator_engine == "google_free" {
+            polish_spoken_vietnamese(input, &cleaned)
+        } else {
+            cleaned
+        };
         if !cleaned.is_empty() {
             let mut cache = self.cache.lock();
             let mut order = self.cache_order.lock();
@@ -395,10 +441,14 @@ impl TranslatorEngine {
         let url = format!(
             "https://generativelanguage.googleapis.com/v1beta/models/{model}:generateContent?key={key}"
         );
+        let mut gen_cfg = json!({ "temperature": 0.2, "maxOutputTokens": 256 });
+        if model.contains("2.5") {
+            gen_cfg["thinkingConfig"] = json!({ "thinkingBudget": 0 });
+        }
         let payload = json!({
             "system_instruction": { "parts": [{ "text": sys }] },
             "contents": [{ "role": "user", "parts": [{ "text": user }] }],
-            "generationConfig": { "temperature": 0.2, "maxOutputTokens": 256 }
+            "generationConfig": gen_cfg
         });
         let resp = client
             .post(url)

@@ -323,16 +323,21 @@ async fn process_extracted_text(
     tag: &str,
     started: Instant,
 ) {
-    let cleaned = normalize_text(&raw_text);
-    if !dedup.lock().should_process(&cleaned) {
+    let normalized = normalize_text(&raw_text);
+    let cleaned = if cfg.source_lang == "en" || cfg.source_lang == "auto" {
+        crate::text_filter::fix_ocr_english_glitches(&normalized)
+    } else {
+        normalized
+    };
+    let Some(delta_text) = dedup.lock().accept_or_extract_delta(&cleaned) else {
         return;
-    }
+    };
 
-    match translator.translate(client, &cleaned, cfg).await {
+    match translator.translate(client, &delta_text, cfg).await {
         Ok(translated) if !translated.trim().is_empty() => {
             let event = SubtitleEvent {
                 source_tag: tag.to_string(),
-                original_text: cleaned,
+                original_text: delta_text,
                 translated_text: translated.clone(),
                 latency_ms: started.elapsed().as_millis() as u64,
             };

@@ -107,7 +107,7 @@ impl Default for AppConfig {
         Self {
             source_lang: "en".into(),
             target_lang: "vi".into(),
-            capture_mode: "both".into(),
+            capture_mode: "screen_ocr".into(),
             ocr_engine: "windows_ocr".into(),
             ocr_interval_ms: 200,
             ocr_diff_threshold: 2.8,

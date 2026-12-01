@@ -18,6 +18,38 @@ pub fn normalize_text(text: &str) -> String {
     text.split_whitespace().collect::<Vec<_>>().join(" ")
 }
 
+/// Repairs frequent Windows OCR confusions on thin white game fonts (`I` -> `l` or `|`).
+pub fn fix_ocr_english_glitches(text: &str) -> String {
+    let mut words: Vec<String> = Vec::new();
+    for raw in text.split_whitespace() {
+        let mut w = raw.replace('|', "I");
+        let lower = w.to_ascii_lowercase();
+        let fixed = match lower.as_str() {
+            "l" => Some("I".to_string()),
+            "l'm" | "l’m" => Some("I'm".to_string()),
+            "l'll" | "l’ll" => Some("I'll".to_string()),
+            "l've" | "l’ve" => Some("I've".to_string()),
+            "l'd" | "l’d" => Some("I'd".to_string()),
+            "lt's" | "lt’s" => Some(if w.starts_with('L') { "It's" } else { "it's" }.to_string()),
+            "lt" => Some("it".to_string()),
+            "lsn't" | "lsn’t" => Some("isn't".to_string()),
+            "lf" => Some(if w.starts_with('L') { "If" } else { "if" }.to_string()),
+            "ln" => Some(if w.starts_with('L') { "In" } else { "in" }.to_string()),
+            "ls" => Some(if w.starts_with('L') { "Is" } else { "is" }.to_string()),
+            _ => None,
+        };
+        if let Some(rep) = fixed {
+            w = rep;
+        } else if let Some(rest) = w.strip_prefix("l'") {
+            w = format!("I'{rest}");
+        } else if let Some(rest) = w.strip_prefix("l’") {
+            w = format!("I'{rest}");
+        }
+        words.push(w);
+    }
+    words.join(" ")
+}
+
 pub fn is_meaningful_text(text: &str, min_chars: usize) -> bool {
     let cleaned = normalize_text(text);
     if cleaned.chars().count() < min_chars {
@@ -41,7 +73,6 @@ pub fn text_similarity(a: &str, b: &str) -> f32 {
     if na == nb {
         return 1.0;
     }
-    // Normalized Levenshtein similarity
     let m = na.len();
     let n = nb.len();
     let mut prev: Vec<usize> = (0..=n).collect();
@@ -56,6 +87,45 @@ pub fn text_similarity(a: &str, b: &str) -> f32 {
     }
     let dist = prev[n] as f32;
     1.0 - dist / (m.max(n) as f32)
+}
+
+/// If `curr` extends or scrolls from `prev` (e.g. typewriter caption or 2-line scroll),
+/// returns only the unseen new tail instead of repeating already-spoken words.
+fn strip_seen_overlap(prev: &str, curr: &str) -> Option<String> {
+    let p_words: Vec<&str> = prev.split_whitespace().collect();
+    let c_words: Vec<&str> = curr.split_whitespace().collect();
+    if p_words.is_empty() || c_words.is_empty() {
+        return None;
+    }
+
+    // Case 1: Typewriter growth (`curr` starts with `prev`)
+    if c_words.len() > p_words.len() && p_words.len() >= 2 {
+        let same_prefix = p_words
+            .iter()
+            .zip(c_words.iter())
+            .filter(|(a, b)| a.eq_ignore_ascii_case(b))
+            .count();
+        if same_prefix >= p_words.len() {
+            let tail = c_words[p_words.len()..].join(" ");
+            return Some(tail);
+        }
+    }
+
+    // Case 2: 2-line scrolling overlap (suffix of `prev` matches prefix of `curr`)
+    let max_k = p_words.len().min(c_words.len());
+    for k in (3..=max_k).rev() {
+        let p_tail = &p_words[p_words.len() - k..];
+        let c_head = &c_words[..k];
+        if p_tail
+            .iter()
+            .zip(c_head.iter())
+            .all(|(a, b)| a.eq_ignore_ascii_case(b))
+        {
+            let tail = c_words[k..].join(" ");
+            return Some(tail);
+        }
+    }
+    None
 }
 
 pub struct RecentTextDeduplicator {
@@ -75,22 +145,40 @@ impl RecentTextDeduplicator {
         }
     }
 
-    pub fn should_process(&mut self, text: &str) -> bool {
+    /// Returns `Some(text_to_translate)` with incremental/scrolled prefixes stripped,
+    /// or `None` if duplicate/noise.
+    pub fn accept_or_extract_delta(&mut self, text: &str) -> Option<String> {
         let cleaned = normalize_text(text);
         if !is_meaningful_text(&cleaned, 2) {
-            return false;
+            return None;
         }
         let now = Instant::now();
+
         for (prev, ts) in &self.history {
             if now.duration_since(*ts) <= self.cooldown && text_similarity(&cleaned, prev) >= self.threshold {
-                return false;
+                return None;
             }
         }
+
+        // Check most recent line within 6s for typewriter/scrolling continuation
+        let mut to_emit = cleaned.clone();
+        if let Some((last_prev, ts)) = self.history.back() {
+            if now.duration_since(*ts) <= Duration::from_secs(6) {
+                if let Some(delta) = strip_seen_overlap(last_prev, &cleaned) {
+                    if !is_meaningful_text(&delta, 3) {
+                        return None;
+                    }
+                    to_emit = delta;
+                }
+            }
+        }
+
         if self.history.len() >= self.max_history {
             self.history.pop_front();
         }
+        // Store full `cleaned` so subsequent lines also match full scroll context cleanly
         self.history.push_back((cleaned, now));
-        true
+        Some(to_emit)
     }
 
     pub fn clear(&mut self) {
@@ -103,13 +191,30 @@ mod tests {
     use super::*;
 
     #[test]
-    fn dedup_suppresses_jitter() {
+    fn dedup_suppresses_jitter_and_extracts_scroll_delta() {
         assert_eq!(normalize_text("  Hello \n  world! "), "Hello world!");
         assert!(!is_meaningful_text("...", 2));
         assert!(!is_meaningful_text("Thanks for watching.", 2));
 
         let mut d = RecentTextDeduplicator::new(0.85, 5.0, 10);
-        assert!(d.should_process("Press E to open"));
-        assert!(!d.should_process("Press E to ope"));
+        assert_eq!(
+            d.accept_or_extract_delta("Press E to open").as_deref(),
+            Some("Press E to open")
+        );
+        assert!(d.accept_or_extract_delta("Press E to ope").is_none());
+        // Incremental 2nd sentence should emit ONLY the unseen tail
+        assert_eq!(
+            d.accept_or_extract_delta("Press E to open and step inside quietly.")
+                .as_deref(),
+            Some("and step inside quietly.")
+        );
+    }
+
+    #[test]
+    fn fixes_common_ocr_i_as_l_glitches() {
+        assert_eq!(
+            fix_ocr_english_glitches("l'm sure lt's fine, | know."),
+            "I'm sure It's fine, I know."
+        );
     }
 }
