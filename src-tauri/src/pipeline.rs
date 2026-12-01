@@ -279,7 +279,14 @@ async fn process_extracted_text(
 
     match translator.translate(client, &cleaned, cfg).await {
         Ok(translated) if !translated.trim().is_empty() => {
-            let plan = crate::tts::analyze_scene_prosody(&cleaned, &translated, game_rms, cfg);
+            let win_title = crate::window_focus::current_target_title(&cfg.target_process);
+            let plan = crate::tts::analyze_scene_prosody(
+                &win_title,
+                &cleaned,
+                &translated,
+                game_rms,
+                cfg,
+            );
             let source_tag = if cfg.dubbing_enabled && cfg.tts_tone_preset != "neutral" {
                 format!("{tag} • {}", plan.mood_label)
             } else {
@@ -300,7 +307,7 @@ async fn process_extracted_text(
             }
 
             if let Err(err) = tts
-                .speak_with_context(client, &cleaned, &translated, game_rms, cfg)
+                .speak_with_context(client, &win_title, &cleaned, &translated, game_rms, cfg)
                 .await
             {
                 let _ = app.emit("pipeline-error", format!("TTS error: {err}"));

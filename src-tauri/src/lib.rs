@@ -309,8 +309,14 @@ async fn test_voice_and_overlay(app: AppHandle, state: State<'_, AppState>) -> R
             let _ = ov.show();
         }
     }
+    let win_title = window_focus::current_target_title(&cfg.target_process);
+    let auto_vibe = if cfg.tts_tone_preset == "auto" {
+        tts::detect_auto_scene_preset(&win_title, "", "", &cfg)
+    } else {
+        cfg.tts_tone_preset.as_str()
+    };
     let (orig, sample) = if cfg.target_lang == "en" {
-        if cfg.tts_tone_preset == "horror" {
+        if auto_vibe == "horror" {
             (
                 "Wait... did you hear footsteps in the dark hall?",
                 "Wait... did you hear footsteps in the dark hall?",
@@ -321,10 +327,10 @@ async fn test_voice_and_overlay(app: AppHandle, state: State<'_, AppState>) -> R
                 "Hello! GameLiveDub is ready for dynamic live dubbing!",
             )
         }
-    } else if cfg.tts_tone_preset == "horror" {
+    } else if auto_vibe == "horror" {
         (
             "Wait... did you hear something behind us?",
-            "Chờ đã... có tiếng bước chân ở ngay phía sau chúng ta!",
+            "Chờ đã... có tiếng bước chân ở ngay phía sau chúng ta...",
         )
     } else {
         (
@@ -335,7 +341,14 @@ async fn test_voice_and_overlay(app: AppHandle, state: State<'_, AppState>) -> R
     let mood = state
         .pipeline
         .tts
-        .speak_with_context(&state.pipeline.client, orig, sample, 0.02, &cfg)
+        .speak_with_context(
+            &state.pipeline.client,
+            &win_title,
+            orig,
+            sample,
+            0.02,
+            &cfg,
+        )
         .await?;
     let event = SubtitleEvent {
         source_tag: format!("TEST • {mood}"),

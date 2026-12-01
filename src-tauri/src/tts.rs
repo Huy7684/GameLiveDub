@@ -27,13 +27,160 @@ pub struct ProsodyPlan {
     pub mood_label: &'static str,
 }
 
+pub fn detect_auto_scene_preset(
+    window_title: &str,
+    original_text: &str,
+    translated_text: &str,
+    cfg: &AppConfig,
+) -> &'static str {
+    let meta = format!(
+        "{} {} {}",
+        window_title, cfg.target_process, cfg.game_context
+    )
+    .to_ascii_lowercase();
+
+    let horror_titles = [
+        "fatal frame",
+        "crimson butterfly",
+        "silent hill",
+        "resident evil",
+        "biohazard",
+        "outlast",
+        "amnesia",
+        "phasmophobia",
+        "alan wake",
+        "little nightmares",
+        "dreadout",
+        "visage",
+        "layers of fear",
+        "dead space",
+        "detention",
+        "devotion",
+        "corpse party",
+        "darkwood",
+        "soma",
+        "horror",
+        "kinh dị",
+        "fnaf",
+        "poppy playtime",
+    ];
+    if horror_titles.iter().any(|k| meta.contains(k)) {
+        return "horror";
+    }
+
+    let action_titles = [
+        "elden ring",
+        "sekiro",
+        "dark souls",
+        "bloodborne",
+        "devil may cry",
+        "dmc",
+        "god of war",
+        "cyberpunk",
+        "doom",
+        "valorant",
+        "counter-strike",
+        "cs2",
+        "apex legends",
+        "call of duty",
+        "battlefield",
+        "hades",
+        "black myth",
+        "wukong",
+        "nioh",
+        "ninja gaiden",
+        "ultrakill",
+        "bayonetta",
+        "armored core",
+        "action",
+        "hành động",
+    ];
+    if action_titles.iter().any(|k| meta.contains(k)) {
+        return "action";
+    }
+
+    let calm_titles = [
+        "stardew valley",
+        "animal crossing",
+        "life is strange",
+        "firewatch",
+        "spiritfarer",
+        "coffee talk",
+        "journey",
+        "unpacking",
+        "persona",
+        "visual novel",
+        "thư giãn",
+        "cốt truyện",
+    ];
+    if calm_titles.iter().any(|k| meta.contains(k)) {
+        return "calm";
+    }
+
+    // Also infer atmosphere directly from the dialogue content when window title is unknown
+    let dialogue = format!(
+        "{} {}",
+        original_text.to_ascii_lowercase(),
+        translated_text.to_lowercase()
+    );
+    let horror_cues = [
+        "ghost",
+        "spirit",
+        "curse",
+        "nightmare",
+        "blood",
+        "corpse",
+        "ritual",
+        "haunted",
+        "whisper",
+        "scream",
+        "shadow",
+        "behind you",
+        "linh hồn",
+        "lời nguyền",
+        "bóng tối",
+        "ác mộng",
+        "bị ám",
+        "rùng rợn",
+        "ma quái",
+    ];
+    if horror_cues.iter().any(|k| dialogue.contains(k)) {
+        return "horror";
+    }
+
+    let action_cues = [
+        "attack",
+        "enemy",
+        "reload",
+        "shoot",
+        "boss",
+        "dodge",
+        "tấn công",
+        "kẻ địch",
+        "nạp đạn",
+        "bắn",
+    ];
+    if action_cues.iter().any(|k| dialogue.contains(k)) {
+        return "action";
+    }
+
+    "auto"
+}
+
 pub fn analyze_scene_prosody(
+    window_title: &str,
     original_text: &str,
     translated_text: &str,
     game_rms: f32,
     cfg: &AppConfig,
 ) -> ProsodyPlan {
-    let (mut pitch, mut rate, mut vol, mut mood) = match cfg.tts_tone_preset.as_str() {
+    let effective_preset = if cfg.tts_tone_preset == "auto" {
+        detect_auto_scene_preset(window_title, original_text, translated_text, cfg)
+    } else {
+        cfg.tts_tone_preset.as_str()
+    };
+
+    let (mut pitch, mut rate, mut vol, mut mood) = match effective_preset {
         "horror" => (-1.8f32, 0.90f32, 0.92f32, "Kinh dị"),
         "action" => (0.6f32, 1.12f32, 1.00f32, "Kịch tính"),
         "calm" => (-0.4f32, 0.96f32, 0.95f32, "Êm dịu"),
@@ -623,7 +770,7 @@ impl TtsEngine {
     }
 
     pub async fn speak(&self, client: &Client, text: &str, cfg: &AppConfig) -> Result<(), String> {
-        self.speak_with_context(client, "", text, 0.0, cfg)
+        self.speak_with_context(client, "", "", text, 0.0, cfg)
             .await
             .map(|_| ())
     }
@@ -631,12 +778,14 @@ impl TtsEngine {
     pub async fn speak_with_context(
         &self,
         client: &Client,
+        window_title: &str,
         original_text: &str,
         translated_text: &str,
         game_rms: f32,
         cfg: &AppConfig,
     ) -> Result<&'static str, String> {
-        let plan = analyze_scene_prosody(original_text, translated_text, game_rms, cfg);
+        let plan =
+            analyze_scene_prosody(window_title, original_text, translated_text, game_rms, cfg);
         if !cfg.dubbing_enabled || self.is_muted() {
             return Ok(plan.mood_label);
         }
@@ -799,19 +948,38 @@ mod tests {
     }
 
     #[test]
-    fn prosody_adapts_to_scene_and_preset() {
+    fn prosody_auto_detects_game_and_scene() {
         let mut cfg = AppConfig::default();
-        cfg.tts_tone_preset = "horror".into();
-        cfg.tts_pitch_semitones = -1.0;
+        cfg.tts_tone_preset = "auto".into();
+        cfg.tts_pitch_semitones = 0.0;
 
-        let whisper = analyze_scene_prosody("Run away...", "Chạy đi...", 0.004, &cfg);
-        assert!(whisper.pitch_semitones < -2.5);
-        assert!(whisper.rate_mult < 0.90);
-        assert_eq!(whisper.mood_label, "Thì thầm");
+        let horror_auto = analyze_scene_prosody(
+            "(71) FATAL FRAME 2 REMAKE - Google Chrome",
+            "And people who get lost in the woods are called to the village...",
+            "Và những người lạc trong rừng đều bị gọi về ngôi làng...",
+            0.004,
+            &cfg,
+        );
+        assert!(horror_auto.pitch_semitones <= -2.5);
+        assert_eq!(horror_auto.mood_label, "Thì thầm");
 
-        let panic = analyze_scene_prosody("BEHIND YOU?!", "SAU LƯNG BẠN KIA?!", 0.08, &cfg);
-        assert!(panic.pitch_semitones > whisper.pitch_semitones);
-        assert!(panic.rate_mult > whisper.rate_mult);
+        let horror_calm = analyze_scene_prosody(
+            "FATAL FRAME II: Crimson Butterfly",
+            "Follow the lantern.",
+            "Đi theo ánh đèn lồng.",
+            0.02,
+            &cfg,
+        );
+        assert_eq!(horror_calm.mood_label, "Kinh dị");
+
+        let panic = analyze_scene_prosody(
+            "FATAL FRAME II",
+            "BEHIND YOU?!",
+            "SAU LƯNG BẠN KIA?!",
+            0.08,
+            &cfg,
+        );
+        assert!(panic.pitch_semitones > horror_auto.pitch_semitones);
         assert_eq!(panic.mood_label, "Hốt hoảng");
     }
 

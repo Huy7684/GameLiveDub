@@ -167,3 +167,25 @@ pub fn is_target_focused(target_exe: &str) -> bool {
         None => false,
     }
 }
+
+pub fn current_target_title(target_exe: &str) -> String {
+    let target = target_exe.trim();
+    if let Some(fg) = get_foreground_app() {
+        if !fg.exe_name.eq_ignore_ascii_case("gamelivedub.exe")
+            && (target.is_empty() || fg.exe_name.eq_ignore_ascii_case(target))
+        {
+            return fg.title;
+        }
+    }
+    if !target.is_empty() {
+        if let Some(w) = list_open_windows()
+            .into_iter()
+            .find(|w| w.exe_name.eq_ignore_ascii_case(target))
+        {
+            return w.title;
+        }
+    } else if let Some(w) = list_open_windows().into_iter().next() {
+        return w.title;
+    }
+    String::new()
+}
