@@ -25,6 +25,7 @@ struct AppState {
 
 #[derive(Debug, Clone, Serialize)]
 struct AutoDetectResult {
+    hwnd: u64,
     exe_name: String,
     title: String,
     rect: OcrRegion,
@@ -121,7 +122,8 @@ fn open_region_selector(app: AppHandle) {
 fn do_open_region_selector(app: &AppHandle) {
     if let Some(state) = app.try_state::<AppState>() {
         let preferred = state.pipeline.cfg.read().target_process.clone();
-        *state.pending_target_app.lock() = window_focus::detect_target_window(&preferred);
+        let hwnd = state.pipeline.get_target_hwnd();
+        *state.pending_target_app.lock() = window_focus::find_target_window(hwnd, &preferred);
     }
     if let Some(sel) = app.get_webview_window("selector") {
         let _ = sel.show();
@@ -138,24 +140,21 @@ fn set_ocr_region(app: AppHandle, state: State<'_, AppState>, region: OcrRegion)
     cfg.ocr_region = region.clone();
     cfg.auto_subtitle_mode = false;
     let bound_target = if cfg.target_process.trim().is_empty() {
-        state
-            .pending_target_app
-            .lock()
-            .take()
-            .map(|fg| fg.exe_name)
+        state.pending_target_app.lock().take()
     } else {
         let _ = state.pending_target_app.lock().take();
         None
     };
-    if let Some(ref exe) = bound_target {
-        cfg.target_process = exe.clone();
+    if let Some(ref fg) = bound_target {
+        cfg.target_process = fg.exe_name.clone();
+        state.pipeline.set_target_hwnd(fg.hwnd);
     }
     cfg.save_to(&config_file_path())?;
     *state.pipeline.cfg.write() = cfg;
     state.pipeline.reset_ocr_diff();
     let _ = app.emit("region-updated", region);
-    if let Some(exe) = bound_target {
-        let _ = app.emit("target-process-updated", exe);
+    if let Some(fg) = bound_target {
+        let _ = app.emit("target-process-updated", fg.exe_name);
     }
 
     // Auto-start translation immediately after selecting OCR region so user doesn't have to press F8 again
@@ -188,43 +187,51 @@ fn visible_main_window_rect(app: &AppHandle) -> Option<OcrRegion> {
 async fn apply_auto_detect_for_target(
     app: &AppHandle,
     state: &State<'_, AppState>,
+    target_hwnd: u64,
     preferred_exe: &str,
     auto_start: bool,
 ) -> Result<AutoDetectResult, String> {
     let mut cfg = state.pipeline.cfg.write().clone();
-    let target = window_focus::detect_target_window(preferred_exe).ok_or_else(|| {
-        "Không tìm thấy cửa sổ game/trình duyệt đang mở. Hãy mở game trước rồi thử lại.".to_string()
+    let target = window_focus::find_target_window(target_hwnd, preferred_exe).ok_or_else(|| {
+        "Không tìm thấy cửa sổ đang mở. Hãy mở game hoặc trình duyệt rồi thử lại.".to_string()
     })?;
 
-    let broad_band = window_focus::broad_subtitle_scan_band(&target.rect);
-    let fallback_band = window_focus::standard_subtitle_band(&target.rect);
+    // Save the full subtitle scan zone (not one locked narrow line) so subs at varying Y heights never clip
+    let scan_band = window_focus::subtitle_scan_band(&target.rect);
     let lang = cfg.source_lang.clone();
     let exclude_self = visible_main_window_rect(app);
 
-    let scan_band_clone = broad_band.clone();
-    let probe = tokio::task::spawn_blocking(move || -> Option<(OcrRegion, String)> {
-        let (w, h, rgba) = ocr::capture_region_rgba(&scan_band_clone).ok()?;
-        let lines = ocr::windows_ocr_lines(rgba, w, h, lang).ok()?;
-        ocr::auto_fit_subtitle_region(&scan_band_clone, &lines, exclude_self.as_ref())
+    let probe_band = scan_band.clone();
+    let sample_text = tokio::task::spawn_blocking(move || -> String {
+        let Ok((w, h, rgba)) = ocr::capture_region_rgba(&probe_band) else {
+            return String::new();
+        };
+        let Ok(lines) = ocr::windows_ocr_lines(rgba, w, h, lang) else {
+            return String::new();
+        };
+        let kept = ocr::select_subtitle_lines(&lines, &probe_band, true, exclude_self.as_ref());
+        kept.into_iter()
+            .map(|l| l.text.trim())
+            .collect::<Vec<_>>()
+            .join(" ")
+            .split_whitespace()
+            .collect::<Vec<_>>()
+            .join(" ")
     })
     .await
-    .ok()
-    .flatten();
+    .unwrap_or_default();
 
-    let (final_band, detected_live, sample_text) = match probe {
-        Some((fitted, sample)) => (fitted, true, sample),
-        None => (fallback_band, false, String::new()),
-    };
-
-    cfg.ocr_region = final_band.clone();
+    let detected_live = !sample_text.trim().is_empty();
+    cfg.ocr_region = scan_band.clone();
     cfg.auto_subtitle_mode = true;
     cfg.smart_subtitle_filter = true;
     cfg.target_process = target.exe_name.clone();
+    state.pipeline.set_target_hwnd(target.hwnd);
     cfg.save_to(&config_file_path())?;
     *state.pipeline.cfg.write() = cfg;
     state.pipeline.reset_ocr_diff();
 
-    let _ = app.emit("region-updated", &final_band);
+    let _ = app.emit("region-updated", &scan_band);
     let _ = app.emit("target-process-updated", &target.exe_name);
 
     if auto_start && !state.pipeline.is_running() {
@@ -232,9 +239,10 @@ async fn apply_auto_detect_for_target(
     }
 
     Ok(AutoDetectResult {
+        hwnd: target.hwnd,
         exe_name: target.exe_name,
         title: target.title,
-        rect: final_band,
+        rect: scan_band,
         detected_live,
         sample_text,
     })
@@ -246,19 +254,22 @@ async fn auto_detect_subtitle_region(
     state: State<'_, AppState>,
 ) -> Result<AutoDetectResult, String> {
     let preferred = state.pipeline.cfg.read().target_process.clone();
-    apply_auto_detect_for_target(&app, &state, &preferred, true).await
+    let hwnd = state.pipeline.get_target_hwnd();
+    apply_auto_detect_for_target(&app, &state, hwnd, &preferred, true).await
 }
 
 #[tauri::command]
 async fn select_target_app(
     app: AppHandle,
     state: State<'_, AppState>,
+    hwnd: u64,
     exe_name: String,
 ) -> Result<Option<AutoDetectResult>, String> {
     let trimmed = exe_name.trim().to_string();
-    if trimmed.is_empty() {
+    if hwnd == 0 && trimmed.is_empty() {
         let mut cfg = state.pipeline.cfg.write().clone();
         cfg.target_process.clear();
+        state.pipeline.set_target_hwnd(0);
         cfg.save_to(&config_file_path())?;
         *state.pipeline.cfg.write() = cfg;
         state.pipeline.reset_ocr_diff();
@@ -267,10 +278,22 @@ async fn select_target_app(
         return Ok(None);
     }
 
+    state.pipeline.set_target_hwnd(hwnd);
     let auto_mode = state.pipeline.cfg.read().auto_subtitle_mode;
     if auto_mode {
-        let res = apply_auto_detect_for_target(&app, &state, &trimmed, false).await?;
-        Ok(Some(res))
+        match apply_auto_detect_for_target(&app, &state, hwnd, &trimmed, false).await {
+            Ok(res) => Ok(Some(res)),
+            Err(_) => {
+                // Selected window is minimized right now: remember target cleanly without failing
+                let mut cfg = state.pipeline.cfg.write().clone();
+                cfg.target_process = trimmed.clone();
+                cfg.save_to(&config_file_path())?;
+                *state.pipeline.cfg.write() = cfg;
+                state.pipeline.reset_ocr_diff();
+                let _ = app.emit("target-process-updated", &trimmed);
+                Ok(None)
+            }
+        }
     } else {
         let mut cfg = state.pipeline.cfg.write().clone();
         cfg.target_process = trimmed.clone();

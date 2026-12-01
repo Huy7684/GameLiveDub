@@ -8,7 +8,7 @@ use crate::tts::TtsEngine;
 use parking_lot::{Mutex, RwLock};
 use reqwest::Client;
 use serde::Serialize;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 use tauri::{AppHandle, Emitter};
@@ -30,6 +30,7 @@ pub struct PipelineManager {
     running: Arc<AtomicBool>,
     stop_flag: Arc<AtomicBool>,
     ocr_reset: Arc<AtomicBool>,
+    target_hwnd: Arc<AtomicU64>,
     dedup: Arc<Mutex<RecentTextDeduplicator>>,
 }
 
@@ -48,8 +49,17 @@ impl PipelineManager {
             running: Arc::new(AtomicBool::new(false)),
             stop_flag: Arc::new(AtomicBool::new(true)),
             ocr_reset: Arc::new(AtomicBool::new(false)),
+            target_hwnd: Arc::new(AtomicU64::new(0)),
             dedup: Arc::new(Mutex::new(RecentTextDeduplicator::new(0.85, 12.0, 14))),
         }
+    }
+
+    pub fn set_target_hwnd(&self, hwnd: u64) {
+        self.target_hwnd.store(hwnd, Ordering::Relaxed);
+    }
+
+    pub fn get_target_hwnd(&self) -> u64 {
+        self.target_hwnd.load(Ordering::Relaxed)
     }
 
     pub fn is_running(&self) -> bool {
@@ -96,6 +106,7 @@ impl PipelineManager {
     fn spawn_ocr_loop(&self, app: AppHandle) {
         let stop_flag = self.stop_flag.clone();
         let ocr_reset = self.ocr_reset.clone();
+        let target_hwnd_arc = self.target_hwnd.clone();
         let cfg_lock = self.cfg.clone();
         let client = self.client.clone();
         let dedup = self.dedup.clone();
@@ -104,22 +115,21 @@ impl PipelineManager {
 
         tauri::async_runtime::spawn(async move {
             let mut prev_luma: Option<Vec<u8>> = None;
-            let mut auto_refined = false;
             let mut was_focus_paused = false;
 
             while !stop_flag.load(Ordering::Relaxed) {
-                let mut cfg = cfg_lock.read().clone();
+                let cfg = cfg_lock.read().clone();
                 let interval = Duration::from_millis(cfg.ocr_interval_ms.clamp(150, 3000));
+                let cur_hwnd = target_hwnd_arc.load(Ordering::Relaxed);
 
                 if ocr_reset.swap(false, Ordering::Relaxed) {
                     prev_luma = None;
-                    auto_refined = false;
                 }
 
-                let target_locked = !cfg.target_process.trim().is_empty();
+                let target_locked = cur_hwnd != 0 || !cfg.target_process.trim().is_empty();
                 if cfg.only_when_game_focused
                     && target_locked
-                    && !crate::window_focus::is_target_focused(&cfg.target_process)
+                    && !crate::window_focus::is_target_focused(cur_hwnd, &cfg.target_process)
                 {
                     if !was_focus_paused {
                         was_focus_paused = true;
@@ -132,28 +142,20 @@ impl PipelineManager {
                     let _ = app.emit("focus-paused", false);
                 }
 
-                // In Auto Subtitle Mode, always keep a valid broad subtitle scan band even without manual selection
-                let active_region = if cfg.ocr_region.is_valid() {
+                // In Auto Subtitle Mode, dynamically scan the clean lower-center band of the target window
+                // (never locking irreversibly onto one narrow Y position so both cutscene and HUD subs work!)
+                let active_region = if cfg.auto_subtitle_mode {
+                    if let Some(win) =
+                        crate::window_focus::find_target_window(cur_hwnd, &cfg.target_process)
+                    {
+                        Some(crate::window_focus::subtitle_scan_band(&win.rect))
+                    } else if cfg.ocr_region.is_valid() {
+                        Some(cfg.ocr_region.clone())
+                    } else {
+                        None
+                    }
+                } else if cfg.ocr_region.is_valid() {
                     Some(cfg.ocr_region.clone())
-                } else if cfg.auto_subtitle_mode {
-                    crate::window_focus::detect_target_window(&cfg.target_process).map(|win| {
-                        let band = crate::window_focus::broad_subtitle_scan_band(&win.rect);
-                        if cfg.target_process.trim().is_empty() {
-                            let mut wcfg = cfg_lock.write();
-                            wcfg.target_process = win.exe_name.clone();
-                            wcfg.ocr_region = band.clone();
-                            let _ = wcfg.save_to(&crate::config::config_file_path());
-                            cfg = wcfg.clone();
-                            let _ = app.emit("target-process-updated", &win.exe_name);
-                        } else {
-                            let mut wcfg = cfg_lock.write();
-                            wcfg.ocr_region = band.clone();
-                            let _ = wcfg.save_to(&crate::config::config_file_path());
-                            cfg = wcfg.clone();
-                        }
-                        let _ = app.emit("region-updated", &band);
-                        band
-                    })
                 } else {
                     None
                 };
@@ -171,7 +173,7 @@ impl PipelineManager {
                             };
 
                             if changed {
-                                // Brief settle delay so fade-in subtitles finish appearing before OCR
+                                // Brief settle delay so fade-in subtitles reach full opacity before OCR
                                 tokio::time::sleep(Duration::from_millis(160)).await;
                                 if stop_flag.load(Ordering::Relaxed) {
                                     break;
@@ -191,7 +193,7 @@ impl PipelineManager {
                                 prev_luma = Some(luma);
                                 let t0 = Instant::now();
 
-                                // Compute visible main window bounds so OCR ignores GameLiveDub's own UI text
+                                // Exclude GameLiveDub's own visible main window so it never OCRs its own UI
                                 let exclude_self = app.get_webview_window("main").and_then(|w| {
                                     if !w.is_visible().unwrap_or(false) || w.is_minimized().unwrap_or(false) {
                                         return None;
@@ -206,62 +208,7 @@ impl PipelineManager {
                                     })
                                 });
 
-                                // If auto_subtitle_mode hasn't tightened onto the actual subtitle Y-band yet,
-                                // recognize lines with bounding rects and auto-calibrate cleanly in one pass.
-                                let ocr_res = if cfg.auto_subtitle_mode
-                                    && !auto_refined
-                                    && cfg.ocr_engine == "windows_ocr"
-                                {
-                                    let lang = cfg.source_lang.clone();
-                                    let spatial = cfg.smart_subtitle_filter;
-                                    let reg_clone = region.clone();
-                                    let ex_clone = exclude_self.clone();
-                                    match tokio::task::spawn_blocking(move || {
-                                        ocr::windows_ocr_lines(rgba, w, h, lang)
-                                    })
-                                    .await
-                                    {
-                                        Ok(Ok(lines)) => {
-                                            let kept = ocr::select_subtitle_lines(
-                                                &lines,
-                                                &reg_clone,
-                                                spatial,
-                                                ex_clone.as_ref(),
-                                            );
-                                            let text = kept
-                                                .iter()
-                                                .map(|l| l.text.trim())
-                                                .collect::<Vec<_>>()
-                                                .join(" ")
-                                                .split_whitespace()
-                                                .collect::<Vec<_>>()
-                                                .join(" ");
-                                            if !text.is_empty() {
-                                                if let Some((fitted, _)) =
-                                                    ocr::auto_fit_subtitle_region(
-                                                        &reg_clone,
-                                                        &lines,
-                                                        ex_clone.as_ref(),
-                                                    )
-                                                {
-                                                    auto_refined = true;
-                                                    let mut wcfg = cfg_lock.write();
-                                                    wcfg.ocr_region = fitted.clone();
-                                                    let _ = wcfg.save_to(&crate::config::config_file_path());
-                                                    prev_luma = None;
-                                                    let _ = app.emit("region-updated", &fitted);
-                                                }
-                                            }
-                                            Ok(text)
-                                        }
-                                        Ok(Err(e)) => Err(e),
-                                        Err(e) => Err(format!("OCR join error: {e}")),
-                                    }
-                                } else {
-                                    ocr::run_ocr(&client, rgba, w, h, &cfg, region.clone(), exclude_self).await
-                                };
-
-                                match ocr_res {
+                                match ocr::run_ocr(&client, rgba, w, h, &cfg, region, exclude_self).await {
                                     Ok(raw_text) if !raw_text.trim().is_empty() => {
                                         process_extracted_text(
                                             &app,

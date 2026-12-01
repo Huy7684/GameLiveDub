@@ -12,18 +12,18 @@
       {
         "label": "main",
         "title": "GameLiveDub — Live Game Translator & Dubbing",
-        "width": 920,
-        "height": 635,
-        "minWidth": 820,
-        "minHeight": 550,
+        "width": 860,
+        "height": 605,
+        "minWidth": 780,
+        "minHeight": 530,
         "transparent": true,
         "decorations": false,
         "resizable": true,
         "center": true,
         "windowEffects": {
           "effects": ["acrylic"],
-          "color": [12, 14, 24, 130],
-          "radius": 18
+          "color": [26, 26, 30, 168],
+          "radius": 20
         }
       },
       {

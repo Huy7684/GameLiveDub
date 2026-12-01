@@ -96,6 +96,18 @@ pub struct OcrLineBox {
     pub height: f32,
 }
 
+fn is_hud_noise_line(trimmed: &str) -> bool {
+    let alpha_cnt = trimmed.chars().filter(|c| c.is_alphabetic()).count();
+    if alpha_cnt == 0 {
+        return true;
+    }
+    let digit_cnt = trimmed.chars().filter(|c| c.is_ascii_digit()).count();
+    if digit_cnt > 0 && alpha_cnt <= 5 && trimmed.chars().count() <= 10 {
+        return true;
+    }
+    false
+}
+
 pub fn select_subtitle_lines<'a>(
     lines: &'a [OcrLineBox],
     scan_region: &OcrRegion,
@@ -104,7 +116,7 @@ pub fn select_subtitle_lines<'a>(
 ) -> Vec<&'a OcrLineBox> {
     let img_w = scan_region.width as f32;
     let img_h = scan_region.height as f32;
-    let mut kept = Vec::new();
+    let mut candidates = Vec::new();
     for line in lines {
         let trimmed = line.text.trim();
         if trimmed.is_empty() {
@@ -113,7 +125,7 @@ pub fn select_subtitle_lines<'a>(
         if trimmed.chars().count() == 1 && !trimmed.chars().all(|c| c.is_alphanumeric()) {
             continue;
         }
-        if line.height > 0.0 && line.height < 11.0 {
+        if line.height > 0.0 && line.height < 12.0 {
             continue;
         }
 
@@ -130,28 +142,79 @@ pub fn select_subtitle_lines<'a>(
             }
         }
 
-        if spatial_filter && img_w >= 850.0 && img_h >= 120.0 && line.width > 0.0 {
-            let left_norm = line.x / img_w;
-            let right_norm = (line.x + line.width) / img_w;
-            let cx = (line.x + line.width * 0.5) / img_w;
-            let cy = (line.y + line.height * 0.5) / img_h;
-            let is_narrow = line.width < img_w * 0.28;
-
-            // Drop corner watermarks (e.g. YouTube channel marks bottom-right or FPS stats top corners)
-            if is_narrow && ((left_norm > 0.72 && cy > 0.76) || (cy < 0.16 && (right_norm < 0.26 || left_norm > 0.74))) {
+        if spatial_filter {
+            if is_hud_noise_line(trimmed) {
                 continue;
             }
-            // Drop side-margin HUD button hints when outside center subtitle column
-            if line.width < img_w * 0.24 && (right_norm < 0.24 || left_norm > 0.76) && (cx < 0.18 || cx > 0.82) {
+            if img_w >= 720.0 && img_h >= 120.0 && line.width > 0.0 {
+                let left_norm = line.x / img_w;
+                let right_norm = (line.x + line.width) / img_w;
+                let cx = (line.x + line.width * 0.5) / img_w;
+                let cy = (line.y + line.height * 0.5) / img_h;
+                let is_narrow = line.width < img_w * 0.28;
+
+                // Drop corner watermarks or seekbar edge tags
+                if is_narrow
+                    && ((left_norm > 0.70 && cy > 0.74)
+                        || (cy < 0.16 && (right_norm < 0.26 || left_norm > 0.74)))
+                {
+                    continue;
+                }
+                // Drop side-margin HUD button hints outside center subtitle column
+                if line.width < img_w * 0.26
+                    && (right_norm < 0.24 || left_norm > 0.76)
+                    && (cx < 0.18 || cx > 0.82)
+                {
+                    continue;
+                }
+            }
+        }
+        candidates.push(line);
+    }
+
+    if !spatial_filter || candidates.len() <= 1 || img_w < 720.0 {
+        return candidates;
+    }
+
+    // Group nearby lines vertically into subtitle blocks and keep the highest-scoring centered dialogue block
+    let mut sorted = candidates;
+    sorted.sort_by(|a, b| a.y.total_cmp(&b.y));
+
+    let mut clusters: Vec<Vec<&'a OcrLineBox>> = Vec::new();
+    for line in sorted {
+        if let Some(last) = clusters.last_mut() {
+            let prev_bottom = last.last().map(|l| l.y + l.height).unwrap_or(0.0);
+            if (line.y - prev_bottom).abs() <= 46.0 {
+                last.push(line);
                 continue;
             }
         }
-        kept.push(line);
+        clusters.push(vec![line]);
     }
-    kept
+
+    clusters
+        .into_iter()
+        .max_by(|a, b| {
+            let score = |cluster: &Vec<&'a OcrLineBox>| -> f32 {
+                let alpha: usize = cluster
+                    .iter()
+                    .map(|l| l.text.chars().filter(|c| c.is_alphabetic()).count())
+                    .sum();
+                let avg_cx: f32 = cluster
+                    .iter()
+                    .map(|l| (l.x + l.width * 0.5) / img_w)
+                    .sum::<f32>()
+                    / cluster.len() as f32;
+                let center_score = (1.0 - (avg_cx - 0.5).abs() * 2.0).max(0.0);
+                (alpha.min(90) as f32) * (0.35 + center_score)
+            };
+            score(a).total_cmp(&score(b))
+        })
+        .unwrap_or_default()
 }
 
 /// Fits a subtitle capture region tightly around detected subtitle lines inside `scan_region`.
+#[allow(dead_code)]
 pub fn auto_fit_subtitle_region(
     scan_region: &OcrRegion,
     lines: &[OcrLineBox],
@@ -696,6 +759,49 @@ mod tests {
         let kept = select_subtitle_lines(&lines, &scan, true, None);
         assert_eq!(kept.len(), 1);
         assert!(kept[0].text.contains("woods"));
+    }
+
+    #[test]
+    fn spatial_filter_prefers_centered_dialogue_over_hud_counters() {
+        let lines = vec![
+            OcrLineBox {
+                text: "The arms, the head,".into(),
+                x: 420.0,
+                y: 120.0,
+                width: 580.0,
+                height: 28.0,
+            },
+            OcrLineBox {
+                text: "90Film".into(),
+                x: 610.0,
+                y: 280.0,
+                width: 90.0,
+                height: 18.0,
+            },
+            OcrLineBox {
+                text: "36".into(),
+                x: 720.0,
+                y: 280.0,
+                width: 35.0,
+                height: 20.0,
+            },
+            OcrLineBox {
+                text: "Hold: Stop".into(),
+                x: 1180.0,
+                y: 345.0,
+                width: 140.0,
+                height: 22.0,
+            },
+        ];
+        let scan = OcrRegion {
+            left: 250,
+            top: 590,
+            width: 1420,
+            height: 410,
+        };
+        let kept = select_subtitle_lines(&lines, &scan, true, None);
+        assert_eq!(kept.len(), 1);
+        assert_eq!(kept[0].text, "The arms, the head,");
     }
 
     #[test]

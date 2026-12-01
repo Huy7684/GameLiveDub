@@ -5,29 +5,14 @@ const { getCurrentWindow } = window.__TAURI__.window;
 const appWindow = getCurrentWindow();
 let currentConfig = null;
 let saveTimer = null;
+let selectedHwnd = 0;
 let logCount = 0;
 
-// ---------------- Spring Click Ripple ----------------
-document.addEventListener("pointerdown", (e) => {
-  const btn = e.target.closest(".spring-btn");
-  if (!btn) return;
-  const rect = btn.getBoundingClientRect();
-  const size = Math.max(rect.width, rect.height);
-  const wave = document.createElement("span");
-  wave.className = "ripple-wave";
-  wave.style.width = `${size}px`;
-  wave.style.height = `${size}px`;
-  wave.style.left = `${e.clientX - rect.left - size / 2}px`;
-  wave.style.top = `${e.clientY - rect.top - size / 2}px`;
-  btn.appendChild(wave);
-  wave.addEventListener("animationend", () => wave.remove(), { once: true });
-});
-
-// ---------------- Titlebar Controls ----------------
+// ---------------- Window Controls ----------------
 document.getElementById("btn-min").addEventListener("click", () => appWindow.minimize());
 document.getElementById("btn-close").addEventListener("click", () => appWindow.close());
 
-// ---------------- Top Floating Pill Tabs ----------------
+// ---------------- Apple Segmented Nav ----------------
 const navButtons = Array.from(document.querySelectorAll(".tab-btn"));
 const indicator = document.getElementById("nav-indicator");
 
@@ -49,7 +34,7 @@ navButtons.forEach((btn) => {
   });
 });
 
-// ---------------- Segmented Control (Capture Mode) ----------------
+// ---------------- Capture Mode Segmented ----------------
 const segButtons = Array.from(document.querySelectorAll(".seg-btn"));
 const segThumb = document.getElementById("seg-thumb");
 
@@ -57,7 +42,7 @@ function setModeSegmented(mode, triggerSave = false) {
   const activeBtn = segButtons.find((b) => b.dataset.mode === mode) || segButtons[0];
   segButtons.forEach((b) => b.classList.toggle("active", b === activeBtn));
   segThumb.style.width = `${activeBtn.offsetWidth}px`;
-  segThumb.style.transform = `translateX(${activeBtn.offsetLeft - 3}px)`;
+  segThumb.style.transform = `translateX(${activeBtn.offsetLeft - 2}px)`;
   if (triggerSave && currentConfig) {
     currentConfig.capture_mode = activeBtn.dataset.mode;
     scheduleSave();
@@ -91,10 +76,7 @@ function updateRangeFill(el) {
 function applyFocusPillState() {
   const enabled = document.getElementById("only_when_game_focused").checked;
   const btn = document.getElementById("btn-focus-pill");
-  const lbl = document.getElementById("focus-pill-label");
-  lbl.textContent = enabled ? "Khóa app: Bật" : "Khóa app: Tắt";
-  btn.classList.toggle("toggle-on", enabled);
-  btn.classList.toggle("toggle-off", !enabled);
+  btn.classList.toggle("active-blue", enabled);
 }
 
 function updateRegionBadge(region) {
@@ -102,18 +84,138 @@ function updateRegionBadge(region) {
   const exe = (currentConfig?.target_process || "").trim();
   const hasRegion = region && region.width >= 20 && region.height >= 20;
 
-  if (hasRegion) {
-    const tag = currentConfig?.auto_subtitle_mode ? "Tự nhận" : "Vùng chọn";
-    badge.textContent = exe ? `${tag}: ${region.width}×${region.height} • ${exe}` : `${tag}: ${region.width}×${region.height}`;
-    badge.className = "region-badge ok";
+  if (hasRegion && exe) {
+    badge.textContent = `${exe} • ${region.width}×${region.height}`;
+  } else if (hasRegion) {
+    badge.textContent = `Vùng quét ${region.width}×${region.height}`;
   } else if (exe) {
-    badge.textContent = `Đã chọn: ${exe}`;
-    badge.className = "region-badge";
+    badge.textContent = exe;
   } else {
-    badge.textContent = "Tự nhận Sub";
-    badge.className = "region-badge";
+    badge.textContent = "Chưa chọn ứng dụng";
   }
 }
+
+// ---------------- Apple Popover App Picker ----------------
+const appMenu = document.getElementById("app-menu");
+const appMenuList = document.getElementById("app-menu-list");
+const appPickerLabel = document.getElementById("app-picker-label");
+
+async function renderAppMenu(autoMatchSaved = false) {
+  let windows = [];
+  try {
+    windows = await invoke("list_game_windows");
+  } catch {}
+
+  appMenuList.innerHTML = "";
+
+  const currentExe = (currentConfig?.target_process || "").trim();
+
+  // First item: All windows (unpinned)
+  const anyBtn = document.createElement("button");
+  anyBtn.type = "button";
+  anyBtn.className = `app-menu-item ${selectedHwnd === 0 && !currentExe ? "selected" : ""}`;
+  anyBtn.innerHTML = `
+    <span class="item-exe-badge">TẤT CẢ</span>
+    <span class="item-title">Mọi cửa sổ (Không khóa riêng app nào)</span>
+    <span class="item-check">${selectedHwnd === 0 && !currentExe ? "✓" : ""}</span>
+  `;
+  anyBtn.addEventListener("click", () => chooseTargetWindow(0, "", "Mọi cửa sổ"));
+  appMenuList.appendChild(anyBtn);
+
+  let matchedDisplay = "";
+
+  for (const w of windows) {
+    const isSelected =
+      (selectedHwnd !== 0 && w.hwnd === selectedHwnd) ||
+      (selectedHwnd === 0 && currentExe && w.exe_name && w.exe_name.toLowerCase() === currentExe.toLowerCase());
+
+    if (isSelected && !matchedDisplay) {
+      matchedDisplay = w.exe_name ? `${w.title} (${w.exe_name})` : w.title;
+      if (autoMatchSaved) selectedHwnd = w.hwnd;
+    }
+
+    const row = document.createElement("button");
+    row.type = "button";
+    row.className = `app-menu-item ${isSelected ? "selected" : ""}`;
+
+    const badge = document.createElement("span");
+    badge.className = "item-exe-badge";
+    badge.textContent = (w.exe_name || "APP").replace(/\.exe$/i, "").toUpperCase();
+
+    const title = document.createElement("span");
+    title.className = "item-title";
+    title.textContent = w.title;
+
+    const state = document.createElement("span");
+    state.className = "item-state";
+    state.textContent = w.minimized ? "Thu nhỏ" : `${w.rect.width}×${w.rect.height}`;
+
+    const check = document.createElement("span");
+    check.className = "item-check";
+    check.textContent = isSelected ? "✓" : "";
+
+    row.append(badge, title, state, check);
+    row.addEventListener("click", () => {
+      const display = w.exe_name ? `${w.title} (${w.exe_name})` : w.title;
+      chooseTargetWindow(w.hwnd, w.exe_name || "", display);
+    });
+    appMenuList.appendChild(row);
+  }
+
+  if (matchedDisplay) {
+    appPickerLabel.textContent = matchedDisplay;
+  } else if (currentExe) {
+    appPickerLabel.textContent = `${currentExe} (Chưa mở)`;
+  } else {
+    appPickerLabel.textContent = "Chọn cửa sổ game hoặc trình duyệt...";
+  }
+}
+
+async function chooseTargetWindow(hwnd, exeName, displayTitle) {
+  appMenu.hidden = true;
+  selectedHwnd = hwnd;
+  appPickerLabel.textContent = displayTitle || "Chọn cửa sổ game hoặc trình duyệt...";
+  try {
+    const res = await invoke("select_target_app", { hwnd, exeName });
+    if (currentConfig) currentConfig.target_process = exeName;
+    if (res) {
+      if (res.detected_live) {
+        setStatus(`Đã chọn ${res.title} • Thấy sub: "${res.sample_text.slice(0, 44)}"`, "ok");
+      } else {
+        setStatus(`Đã gắn vùng sub tự động cho ${res.title}.`, "ok");
+      }
+    } else if (exeName || hwnd !== 0) {
+      setStatus(`Đã chọn ${displayTitle}.`, "ok");
+    } else {
+      setStatus("Đã chuyển sang chế độ Mọi cửa sổ.", "info");
+    }
+    updateRegionBadge(currentConfig?.ocr_region);
+  } catch (err) {
+    setStatus(String(err), "warn");
+  }
+}
+
+document.getElementById("btn-app-picker").addEventListener("click", async (e) => {
+  e.stopPropagation();
+  const willOpen = appMenu.hidden;
+  if (willOpen) {
+    await renderAppMenu(false);
+    appMenu.hidden = false;
+  } else {
+    appMenu.hidden = true;
+  }
+});
+
+document.getElementById("btn-refresh-windows").addEventListener("click", async (e) => {
+  e.stopPropagation();
+  await renderAppMenu(false);
+});
+
+document.addEventListener("click", (e) => {
+  if (!appMenu.hidden && !document.getElementById("app-popover-host").contains(e.target)) {
+    appMenu.hidden = true;
+  }
+});
 
 // ---------------- Config Binding ----------------
 const TEXT_FIELDS = [
@@ -146,7 +248,6 @@ async function persistConfig() {
 
   currentConfig.auto_subtitle_mode = document.getElementById("auto_subtitle_mode").checked;
   currentConfig.smart_subtitle_filter = document.getElementById("smart_subtitle_filter").checked;
-  currentConfig.target_process = document.getElementById("target_process").value || "";
   currentConfig.only_when_game_focused = document.getElementById("only_when_game_focused").checked;
   currentConfig.ocr_interval_ms = Number(document.getElementById("ocr_interval_ms").value) || 400;
 
@@ -171,48 +272,13 @@ async function persistConfig() {
   updateRegionBadge(currentConfig.ocr_region);
 }
 
-async function refreshGameWindows(selectedExe) {
-  const sel = document.getElementById("target_process");
-  let windows = [];
-  try {
-    windows = await invoke("list_game_windows");
-  } catch {}
-
-  sel.innerHTML = "";
-  const anyOpt = document.createElement("option");
-  anyOpt.value = "";
-  anyOpt.textContent = "Chọn game / trình duyệt muốn dịch (Mọi cửa sổ)...";
-  sel.appendChild(anyOpt);
-
-  const seen = new Set();
-  for (const w of windows) {
-    const key = (w.exe_name || "").toLowerCase();
-    if (!key || seen.has(key)) continue;
-    seen.add(key);
-    const opt = document.createElement("option");
-    opt.value = w.exe_name;
-    const title = (w.title || "").slice(0, 48);
-    opt.textContent = title ? `${title} (${w.exe_name})` : w.exe_name;
-    sel.appendChild(opt);
-  }
-
-  const wanted = (selectedExe || "").trim();
-  if (wanted && !seen.has(wanted.toLowerCase())) {
-    const saved = document.createElement("option");
-    saved.value = wanted;
-    saved.textContent = `${wanted} (Đã lưu)`;
-    sel.appendChild(saved);
-  }
-  sel.value = wanted;
-}
-
 async function refreshAudioDevices(selectedName) {
   const sel = document.getElementById("audio_device_name");
   const devices = await invoke("list_audio_devices");
   sel.innerHTML = "";
   const defOpt = document.createElement("option");
   defOpt.value = "";
-  defOpt.textContent = "Mặc định hệ thống (Speakers)";
+  defOpt.textContent = "Mặc định hệ thống";
   sel.appendChild(defOpt);
 
   for (const d of devices) {
@@ -234,24 +300,24 @@ function applyRunStatus(running) {
   pill.classList.toggle("running", running);
   btn.classList.toggle("running", running);
   txt.textContent = running ? "Đang dịch" : "Sẵn sàng";
-  lbl.textContent = running ? "Dừng dịch" : "Bắt đầu dịch";
+  lbl.textContent = running ? "Dừng" : "Bắt đầu";
   icon.innerHTML = running
     ? '<rect x="6" y="6" width="12" height="12" rx="2"/>'
     : '<polygon points="6 4 20 12 6 20 6 4"/>';
-  setStatus(running ? "Đang theo dõi phụ đề trực tiếp..." : "Đã dừng.", running ? "ok" : "info");
+  setStatus(running ? "Đang quét phụ đề trực tiếp..." : "Đã dừng.", running ? "ok" : "info");
 }
 
 function applyMuteStatus(muted) {
   const btn = document.getElementById("btn-mute");
-  document.getElementById("mute-label").textContent = muted ? "Tiếng: Tắt" : "Tiếng: Bật";
-  btn.classList.toggle("toggle-on", !muted);
-  btn.classList.toggle("toggle-off", muted);
+  document.getElementById("mute-label").textContent = muted ? "Tắt tiếng" : "Tiếng";
+  btn.classList.toggle("active-blue", !muted);
+  btn.classList.toggle("muted", muted);
 }
 
 function applyLockStatus(locked) {
   const btn = document.getElementById("btn-lock");
-  document.getElementById("lock-label").textContent = locked ? "Overlay: Khóa" : "Overlay: Mở";
-  btn.classList.toggle("state-locked", locked);
+  document.getElementById("lock-label").textContent = locked ? "Đã khóa" : "Overlay";
+  btn.classList.toggle("active-blue", locked);
 }
 
 async function init() {
@@ -292,7 +358,7 @@ async function init() {
   document.getElementById("overlay_bg_opacity").value = currentConfig.overlay.bg_opacity;
   document.getElementById("overlay_width").value = currentConfig.overlay.width;
 
-  await refreshGameWindows(currentConfig.target_process);
+  await renderAppMenu(true);
   await refreshAudioDevices(currentConfig.audio_device_name);
   applyFocusPillState();
   updateRegionBadge(currentConfig.ocr_region);
@@ -303,7 +369,6 @@ async function init() {
   applyLockStatus(locked);
 
   document.querySelectorAll("input, select, textarea").forEach((el) => {
-    if (el.id === "target_process") return; // handled explicitly via select_target_app
     el.addEventListener("input", () => {
       if (el.id === "tts_volume") {
         document.getElementById("vol-val").textContent = el.value;
@@ -334,34 +399,12 @@ document.getElementById("update-chip").addEventListener("click", () => {
   invoke("open_releases_page");
 });
 
-document.getElementById("target_process").addEventListener("change", async (e) => {
-  const exeName = e.target.value || "";
-  try {
-    const res = await invoke("select_target_app", { exeName });
-    if (currentConfig) currentConfig.target_process = exeName;
-    if (res) {
-      if (res.detected_live) {
-        setStatus(`Đã khóa ${res.exe_name} & bắt trúng sub: "${res.sample_text.slice(0, 48)}"`, "ok");
-      } else {
-        setStatus(`Đã chọn ${res.exe_name} (${res.rect.width}×${res.rect.height} px). Bấm F8 để dịch.`, "ok");
-      }
-    } else if (exeName) {
-      setStatus(`Đã chọn ${exeName}.`, "ok");
-    } else {
-      setStatus("Đã chuyển sang chế độ Mọi cửa sổ.", "info");
-    }
-    updateRegionBadge(currentConfig?.ocr_region);
-  } catch (err) {
-    setStatus(String(err), "warn");
-  }
-});
-
 document.getElementById("btn-focus-pill").addEventListener("click", async () => {
   const cb = document.getElementById("only_when_game_focused");
   cb.checked = !cb.checked;
   applyFocusPillState();
   await persistConfig();
-  setStatus(cb.checked ? "Đã bật: Chỉ đọc khi ở đúng cửa sổ app đã chọn." : "Đã tắt khóa focus: đọc liên tục mọi lúc.", "info");
+  setStatus(cb.checked ? "Đã bật khóa theo app đang chọn." : "Đã tắt khóa focus: đọc mọi lúc.", "info");
 });
 
 document.getElementById("btn-swap-lang").addEventListener("click", async () => {
@@ -374,20 +417,22 @@ document.getElementById("btn-swap-lang").addEventListener("click", async () => {
     src.value = dst.value;
     dst.value = oldSrc;
     await persistConfig();
-    setStatus("Đã đổi chiều ngôn ngữ dịch.", "ok");
+    setStatus("Đã đổi chiều ngôn ngữ.", "ok");
   }
 });
 
 document.getElementById("btn-auto-region").addEventListener("click", async () => {
   await persistConfig();
-  setStatus("Đang quét app đã chọn để tìm vị trí phụ đề...", "info");
+  setStatus("Đang tự nhận diện dải phụ đề cho app đã chọn...", "info");
   try {
     const info = await invoke("auto_detect_subtitle_region");
+    selectedHwnd = info.hwnd || selectedHwnd;
     if (info.detected_live) {
-      setStatus(`Đã bắt trúng sub của ${info.exe_name}: "${info.sample_text.slice(0, 46)}"`, "ok");
+      setStatus(`Thấy sub ở ${info.title}: "${info.sample_text.slice(0, 44)}"`, "ok");
     } else {
-      setStatus(`Đã đặt dải phụ đề cho ${info.exe_name} (${info.rect.width}×${info.rect.height} px) và tự chạy.`, "ok");
+      setStatus(`Đã gắn vùng phụ đề tự động cho ${info.title}.`, "ok");
     }
+    await renderAppMenu(false);
   } catch (err) {
     setStatus(String(err), "warn");
   }
@@ -398,7 +443,7 @@ document.getElementById("btn-run").addEventListener("click", async () => {
   const needsScreen = currentConfig.capture_mode === "screen_ocr" || currentConfig.capture_mode === "both";
   const hasRegion = currentConfig.ocr_region?.width >= 20 && currentConfig.ocr_region?.height >= 20;
   if (needsScreen && !hasRegion && !currentConfig.auto_subtitle_mode) {
-    setStatus("Khoanh vùng phụ đề game để tự động bắt đầu...", "warn");
+    setStatus("Khoanh vùng phụ đề để tự động bắt đầu...", "warn");
     await invoke("open_region_selector");
     return;
   }
@@ -412,7 +457,7 @@ document.getElementById("btn-test").addEventListener("click", async () => {
   await persistConfig();
   try {
     await invoke("test_voice_and_overlay");
-    setStatus("Đang phát thử giọng đọc & hiển thị Overlay.", "ok");
+    setStatus("Đang phát thử giọng đọc & Overlay.", "ok");
   } catch (err) {
     setStatus(String(err), "err");
   }
@@ -423,14 +468,10 @@ document.getElementById("btn-preview-ov").addEventListener("click", async () => 
 });
 document.getElementById("btn-reset-ov").addEventListener("click", async () => {
   await invoke("reset_overlay_position");
-  setStatus("Đã đưa Overlay về vị trí giữa dưới màn hình.", "ok");
+  setStatus("Đã đưa Overlay về giữa dưới màn hình.", "ok");
 });
 document.getElementById("btn-refresh-audio").addEventListener("click", () => {
   refreshAudioDevices(currentConfig?.audio_device_name || "");
-});
-document.getElementById("btn-refresh-windows").addEventListener("click", async () => {
-  await refreshGameWindows(currentConfig?.target_process || "");
-  setStatus("Đã cập nhật danh sách app đang mở.", "ok");
 });
 
 document.querySelectorAll(".eye-btn").forEach((btn) => {
@@ -458,7 +499,7 @@ document.getElementById("btn-clear-log").addEventListener("click", () => {
   const feed = document.getElementById("history-feed");
   feed.innerHTML = '<div class="history-empty" id="history-empty">Chờ câu thoại đầu tiên...</div>';
   document.getElementById("hero-orig").textContent = "";
-  document.getElementById("hero-trans").textContent = "Chờ hội thoại mới...";
+  document.getElementById("hero-trans").textContent = "Chọn ứng dụng ở phía trên rồi nhấn Bắt đầu (F8)";
   document.getElementById("hero-meta").textContent = "";
   document.getElementById("hero-source-pill").style.display = "none";
 });
@@ -474,12 +515,12 @@ listen("focus-paused", (ev) => {
   const txt = document.getElementById("status-text");
   if (paused) {
     pill.classList.add("paused");
-    txt.textContent = "Chờ vào app";
-    setStatus(`Đang tạm dừng vì bạn chưa mở ${currentConfig?.target_process || "app đã chọn"}.`, "warn");
+    txt.textContent = "Chờ mở app";
+    setStatus(`Đang tạm dừng vì chưa ở trong ${currentConfig?.target_process || "cửa sổ đã chọn"}.`, "warn");
   } else {
     pill.classList.remove("paused");
     txt.textContent = "Đang dịch";
-    setStatus("Đang theo dõi phụ đề trực tiếp...", "ok");
+    setStatus("Đang quét phụ đề trực tiếp...", "ok");
   }
 });
 
@@ -491,8 +532,8 @@ listen("region-updated", (ev) => {
 listen("target-process-updated", async (ev) => {
   const exe = String(ev.payload || "").trim();
   if (currentConfig) currentConfig.target_process = exe;
-  await refreshGameWindows(exe);
-  if (currentConfig) updateRegionBadge(currentConfig.ocr_region);
+  await renderAppMenu(false);
+  updateRegionBadge(currentConfig?.ocr_region);
 });
 
 listen("audio-level", (ev) => {
@@ -529,7 +570,7 @@ listen("subtitle", (ev) => {
   const meta = document.createElement("div");
   meta.className = "history-meta";
   const tagSpan = document.createElement("span");
-  tagSpan.className = `history-tag ${s.source_tag === "AUDIO" ? "audio" : ""}`;
+  tagSpan.className = "history-tag";
   tagSpan.textContent = `${s.source_tag} • ${s.latency_ms}ms`;
   const timeSpan = document.createElement("span");
   timeSpan.textContent = now;
