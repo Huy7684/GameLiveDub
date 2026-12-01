@@ -461,36 +461,27 @@ impl PipelineManager {
                             };
 
                             if diff >= cfg.ocr_diff_threshold || row_diff >= 8.5 {
-                                // Fast Wait-for-Stability: skip delay on abrupt text pops (row_diff >= 22);
-                                // otherwise check 45ms x up to 3 steps and exit as soon as text rows stop mutating.
+                                // Fast Wait-for-Stability: abrupt subtitle pops (row_diff >= 14) run OCR immediately;
+                                // gentle fade-ins wait a single 35ms frame so weak CPUs save extra captures.
                                 let mut cur_w = w;
                                 let mut cur_h = h;
                                 let mut cur_rgba = rgba;
                                 let mut cur_luma = luma;
-                                if !is_probe && row_diff < 22.0 && (diff < 12.0 || row_diff >= 8.5) {
-                                    for _ in 0..2 {
-                                        tokio::time::sleep(Duration::from_millis(30)).await;
-                                        if stop_flag.load(Ordering::Relaxed) {
-                                            break;
-                                        }
+                                if !is_probe && row_diff < 14.0 {
+                                    tokio::time::sleep(Duration::from_millis(35)).await;
+                                    if !stop_flag.load(Ordering::Relaxed) {
                                         let settle_region = region.clone();
-                                        let Ok(Ok((sw, sh, mut srgba))) = tokio::task::spawn_blocking(move || {
+                                        if let Ok(Ok((sw, sh, mut srgba))) = tokio::task::spawn_blocking(move || {
                                             ocr::capture_region_rgba(&settle_region)
                                         })
                                         .await
-                                        else {
-                                            break;
-                                        };
-                                        ocr::mask_excluded_rects(&mut srgba, sw, sh, &region, &exclude_rects);
-                                        let sluma = ocr::downsample_luma(&srgba, sw, sh);
-                                        let s_diff = ocr::mean_luma_diff(&cur_luma, &sluma);
-                                        let s_row = ocr::peak_row_luma_diff(&cur_luma, &sluma);
-                                        cur_w = sw;
-                                        cur_h = sh;
-                                        cur_rgba = srgba;
-                                        cur_luma = sluma;
-                                        if s_row < 6.0 && s_diff < 3.5 {
-                                            break;
+                                        {
+                                            ocr::mask_excluded_rects(&mut srgba, sw, sh, &region, &exclude_rects);
+                                            let sluma = ocr::downsample_luma(&srgba, sw, sh);
+                                            cur_w = sw;
+                                            cur_h = sh;
+                                            cur_rgba = srgba;
+                                            cur_luma = sluma;
                                         }
                                     }
                                 }

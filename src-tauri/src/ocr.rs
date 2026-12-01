@@ -948,11 +948,14 @@ pub fn windows_ocr_rgba(
         });
     }
 
-    // Pass 2: if subtitles were read at small pixel height (< 44px) inside a larger capture frame,
-    // widen horizontally across the subtitle band (`pad_x >= 320px`) so missing edge words over bright
-    // backgrounds are recovered, upscale 2x-2.8x + sharpen + contrast-isolate, and pick cleanest read.
+    // Pass 2: only spend extra OCR passes when Pass 1 looks noisy/weak on small fonts (< 44px);
+    // skip immediately on clean reads so weak CPUs stay ~3x faster.
+    let pass1_has_glitches = pass1_text
+        .chars()
+        .any(|c| matches!(c, '|' | '~' | '^' | '_' | '\\' | '<' | '>'));
+    let pass1_needs_refine = pass1_has_glitches || ocr_readability_score(&pass1_text) < 28;
     let avg_h = kept.iter().map(|l| l.height).sum::<f32>() / (kept.len() as f32);
-    if width >= 900 && avg_h > 0.0 && avg_h < 44.0 {
+    if pass1_needs_refine && width >= 900 && avg_h > 0.0 && avg_h < 44.0 {
         let min_x = kept.iter().map(|l| l.x).fold(f32::INFINITY, f32::min);
         let min_y = kept.iter().map(|l| l.y).fold(f32::INFINITY, f32::min);
         let max_r = kept

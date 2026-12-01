@@ -622,7 +622,7 @@ listen("subtitle", (ev) => {
   });
 
   feed.appendChild(item);
-  while (feed.children.length > 80) {
+  while (feed.children.length > 12) {
     feed.firstElementChild.remove();
   }
   feed.scrollTop = feed.scrollHeight;
