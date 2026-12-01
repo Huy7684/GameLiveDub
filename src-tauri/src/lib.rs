@@ -368,6 +368,28 @@ fn reset_overlay_position(app: AppHandle, state: State<'_, AppState>) -> Result<
 }
 
 #[tauri::command]
+fn reset_subtitle_tracker(state: State<'_, AppState>) {
+    state.pipeline.reset_ocr_diff();
+}
+
+#[tauri::command]
+fn reset_all_settings(app: AppHandle, state: State<'_, AppState>) -> AppConfig {
+    let was_running = state.pipeline.is_running();
+    if was_running {
+        state.pipeline.stop(&app);
+    }
+    wipe_persisted_data();
+    state.pipeline.set_target_hwnd(0);
+    state.pipeline.reset_ocr_diff();
+    let fresh = AppConfig::default();
+    *state.pipeline.cfg.write() = fresh.clone();
+    sync_overlay_window(&app, &fresh, true);
+    let _ = app.emit("target-process-updated", "");
+    let _ = app.emit("focus-paused", false);
+    fresh
+}
+
+#[tauri::command]
 fn cancel_region_selector(app: AppHandle) {
     if let Some(sel) = app.get_webview_window("selector") {
         let _ = sel.hide();
@@ -609,6 +631,8 @@ pub fn run() {
             auto_detect_subtitle_region,
             overlay_moved,
             reset_overlay_position,
+            reset_subtitle_tracker,
+            reset_all_settings,
             preview_overlay,
             test_voice_and_overlay,
             check_latest_release,

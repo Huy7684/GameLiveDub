@@ -82,8 +82,9 @@ pub struct AppConfig {
     pub ocr_interval_ms: u64,
     pub ocr_diff_threshold: f32,
     pub ocr_region: OcrRegion,
-    pub auto_subtitle_mode: bool,    // auto-locate & track game sub area without manual cropping
-    pub smart_subtitle_filter: bool, // filter out corner HUD / watermarks via OCR word geometry
+    pub auto_subtitle_mode: bool,      // auto-locate & track game sub area without manual cropping
+    pub auto_lock_subtitle_band: bool, // narrow scan band after 5 distinct lines in same Y region
+    pub smart_subtitle_filter: bool,   // filter out corner HUD / watermarks via OCR word geometry
     pub target_process: String,      // empty = any window
     pub only_when_game_focused: bool,
 
@@ -130,6 +131,7 @@ impl Default for AppConfig {
             ocr_diff_threshold: 2.8,
             ocr_region: OcrRegion::default(),
             auto_subtitle_mode: true,
+            auto_lock_subtitle_band: true,
             smart_subtitle_filter: true,
             target_process: String::new(),
             only_when_game_focused: true,

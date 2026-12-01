@@ -8,6 +8,7 @@ use crate::tts::TtsEngine;
 use parking_lot::{Mutex, RwLock};
 use reqwest::Client;
 use serde::Serialize;
+use std::collections::HashMap;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -15,6 +16,24 @@ use tauri::{AppHandle, Emitter};
 use tokio::sync::mpsc;
 
 const LOCK_STREAK_REQUIRED: u32 = 5;
+
+struct WindowScanState {
+    tracker: AutoSubtitleTracker,
+    prev_luma: Option<Vec<u8>>,
+    probe_luma: Option<Vec<u8>>,
+    last_full_size: Option<(u32, u32)>,
+}
+
+impl WindowScanState {
+    fn new() -> Self {
+        Self {
+            tracker: AutoSubtitleTracker::new(),
+            prev_luma: None,
+            probe_luma: None,
+            last_full_size: None,
+        }
+    }
+}
 
 /// Learns the game's subtitle vertical band after 5 distinct dialogue hits in the same region,
 /// then crops scans to that band for ~3x faster OCR while probing full screen when quiet.
@@ -336,13 +355,9 @@ impl PipelineManager {
         let tts = self.tts.clone();
 
         tauri::async_runtime::spawn(async move {
-            let mut prev_luma: Option<Vec<u8>> = None;
-            let mut probe_luma: Option<Vec<u8>> = None;
+            let mut win_states: HashMap<u64, WindowScanState> = HashMap::new();
             let mut was_focus_paused = false;
             let ocr_seq = Arc::new(AtomicU64::new(0));
-            let mut sub_tracker = AutoSubtitleTracker::new();
-            let mut last_full_size: Option<(u32, u32)> = None;
-            let mut last_win_hwnd: Option<u64> = None;
 
             while !stop_flag.load(Ordering::Relaxed) {
                 let cfg = cfg_lock.read().clone();
@@ -350,9 +365,7 @@ impl PipelineManager {
                 let cur_hwnd = target_hwnd_arc.load(Ordering::Relaxed);
 
                 if ocr_reset.swap(false, Ordering::Relaxed) {
-                    prev_luma = None;
-                    probe_luma = None;
-                    sub_tracker.reset();
+                    win_states.clear();
                 }
 
                 let target_locked = cur_hwnd != 0 || !cfg.target_process.trim().is_empty();
@@ -371,48 +384,48 @@ impl PipelineManager {
                     let _ = app.emit("focus-paused", false);
                 }
 
-                // In Auto Subtitle Mode, start on the full window band (`subtitle_scan_band`), then auto-lock
-                // onto the learned subtitle band after 5 distinct lines, probing full screen only when quiet.
-                let (active_region, full_band_opt, is_probe) = if cfg.auto_subtitle_mode {
+                // In Auto Subtitle Mode, each window (`win.hwnd`) keeps its own learned band in RAM
+                // so Alt+Tabbing out to reply to a message never wipes your game's learned lock.
+                let (state_key, active_region, full_band_opt, is_probe) = if cfg.auto_subtitle_mode {
                     if let Some(win) =
                         crate::window_focus::find_target_window(cur_hwnd, &cfg.target_process)
                     {
+                        let key = win.hwnd;
                         let full_band = crate::window_focus::subtitle_scan_band(&win.rect);
-                        let hwnd_changed = win.hwnd != 0 && last_win_hwnd.is_some_and(|p| p != win.hwnd);
-                        let size_changed = last_full_size.is_some_and(|(pw, ph)| {
+                        let ws = win_states.entry(key).or_insert_with(WindowScanState::new);
+                        if !cfg.auto_lock_subtitle_band {
+                            ws.tracker.reset();
+                        }
+                        if ws.last_full_size.is_some_and(|(pw, ph)| {
                             pw.abs_diff(full_band.width) > 40 || ph.abs_diff(full_band.height) > 40
-                        });
-                        if hwnd_changed || size_changed {
-                            sub_tracker.reset();
-                            prev_luma = None;
-                            probe_luma = None;
-                            if hwnd_changed {
-                                dedup.lock().clear();
-                                translator.clear_history();
-                            }
+                        }) {
+                            ws.tracker.reset();
+                            ws.prev_luma = None;
+                            ws.probe_luma = None;
                         }
-                        if win.hwnd != 0 {
-                            last_win_hwnd = Some(win.hwnd);
-                        }
-                        last_full_size = Some((full_band.width, full_band.height));
-                        if sub_tracker.should_probe_full_band() {
-                            sub_tracker.mark_probe_run();
-                            (Some(full_band.clone()), Some(full_band), true)
+                        ws.last_full_size = Some((full_band.width, full_band.height));
+
+                        if cfg.auto_lock_subtitle_band && ws.tracker.should_probe_full_band() {
+                            ws.tracker.mark_probe_run();
+                            (key, Some(full_band.clone()), Some(full_band), true)
+                        } else if cfg.auto_lock_subtitle_band {
+                            let (scan, _) = ws.tracker.current_scan_region(&full_band);
+                            (key, Some(scan), Some(full_band), false)
                         } else {
-                            let (scan, _) = sub_tracker.current_scan_region(&full_band);
-                            (Some(scan), Some(full_band), false)
+                            (key, Some(full_band.clone()), Some(full_band), false)
                         }
                     } else if cfg.ocr_region.is_valid() {
-                        sub_tracker.reset();
-                        (Some(cfg.ocr_region.clone()), None, false)
+                        (0u64, Some(cfg.ocr_region.clone()), None, false)
                     } else {
-                        (None, None, false)
+                        (0u64, None, None, false)
                     }
                 } else if cfg.ocr_region.is_valid() {
-                    sub_tracker.reset();
-                    (Some(cfg.ocr_region.clone()), None, false)
+                    if let Some(ws) = win_states.get_mut(&0) {
+                        ws.tracker.reset();
+                    }
+                    (0u64, Some(cfg.ocr_region.clone()), None, false)
                 } else {
-                    (None, None, false)
+                    (0u64, None, None, false)
                 };
 
                 if let Some(region) = active_region {
@@ -424,13 +437,16 @@ impl PipelineManager {
                         Ok(Ok((w, h, mut rgba))) => {
                             ocr::mask_excluded_rects(&mut rgba, w, h, &region, &exclude_rects);
                             let luma = ocr::downsample_luma(&rgba, w, h);
-                            let ref_luma = if is_probe { &probe_luma } else { &prev_luma };
-                            let (diff, row_diff) = match ref_luma {
-                                Some(prev) => (
-                                    ocr::mean_luma_diff(prev, &luma),
-                                    ocr::peak_row_luma_diff(prev, &luma),
-                                ),
-                                None => (255.0, 255.0),
+                            let (diff, row_diff) = {
+                                let ws = win_states.entry(state_key).or_insert_with(WindowScanState::new);
+                                let ref_luma = if is_probe { &ws.probe_luma } else { &ws.prev_luma };
+                                match ref_luma {
+                                    Some(prev) => (
+                                        ocr::mean_luma_diff(prev, &luma),
+                                        ocr::peak_row_luma_diff(prev, &luma),
+                                    ),
+                                    None => (255.0, 255.0),
+                                }
                             };
 
                             if diff >= cfg.ocr_diff_threshold || row_diff >= 6.5 {
@@ -468,25 +484,31 @@ impl PipelineManager {
                                     }
                                 }
                                 let (w, h, rgba, luma) = (cur_w, cur_h, cur_rgba, cur_luma);
-                                if is_probe {
-                                    probe_luma = Some(luma);
-                                } else {
-                                    prev_luma = Some(luma);
+                                {
+                                    let ws = win_states.entry(state_key).or_insert_with(WindowScanState::new);
+                                    if is_probe {
+                                        ws.probe_luma = Some(luma);
+                                    } else {
+                                        ws.prev_luma = Some(luma);
+                                    }
                                 }
                                 let t0 = Instant::now();
 
                                 match ocr::run_ocr(&client, rgba, w, h, &cfg, region.clone(), exclude_rects).await {
                                     Ok(outcome) if !outcome.text.trim().is_empty() => {
-                                        if let Some(full_band) = &full_band_opt {
-                                            if sub_tracker.record_observation(
-                                                &outcome.text,
-                                                &region,
-                                                full_band,
-                                                outcome.norm_y_range,
-                                                is_probe,
-                                            ) {
-                                                prev_luma = None;
-                                                probe_luma = None;
+                                        if cfg.auto_lock_subtitle_band {
+                                            if let Some(full_band) = &full_band_opt {
+                                                let ws = win_states.entry(state_key).or_insert_with(WindowScanState::new);
+                                                if ws.tracker.record_observation(
+                                                    &outcome.text,
+                                                    &region,
+                                                    full_band,
+                                                    outcome.norm_y_range,
+                                                    is_probe,
+                                                ) {
+                                                    ws.prev_luma = None;
+                                                    ws.probe_luma = None;
+                                                }
                                             }
                                         }
                                         if let Some(delta_text) =

@@ -57,6 +57,7 @@
 
             <div class="picker-actions">
               <button id="btn-auto-region" class="sf-pill" type="button" title="Tự nhận vùng phụ đề ở dưới giữa cửa sổ">Tự nhận Sub</button>
+              <button id="btn-reset-sub" class="sf-pill" type="button" title="Đặt lại AI để dò lại vị trí sub từ đầu">Reset Sub</button>
               <button id="btn-region" class="sf-pill" type="button" title="Tự kéo chuột khoanh vùng phụ đề (F10)">Khoanh vùng</button>
               <button id="btn-focus-pill" class="sf-pill active-blue" type="button" title="Chỉ đọc phụ đề khi đang mở app đã chọn">Khóa app</button>
             </div>
@@ -183,6 +184,23 @@
               <div class="ios-sub">Quét dải dưới của app đã chọn, tự bắt câu thoại ở nhiều độ cao khác nhau</div>
             </div>
             <label class="ios-switch"><input type="checkbox" id="auto_subtitle_mode" /><span class="slider"></span></label>
+          </div>
+          <div class="ios-row">
+            <div class="ios-info">
+              <div class="ios-title">Tự khóa dải phụ đề sau 5 câu</div>
+              <div class="ios-sub">Tăng tốc đọc gấp ~3 lần sau khi thấy 5 câu cùng vị trí (Alt+Tab ra ngoài vẫn nhớ)</div>
+            </div>
+            <label class="ios-switch"><input type="checkbox" id="auto_lock_subtitle_band" /><span class="slider"></span></label>
+          </div>
+          <div class="ios-row">
+            <div class="ios-info">
+              <div class="ios-title">Đặt lại nhận diện / Cài đặt</div>
+              <div class="ios-sub">Mở khóa vùng sub đang nhớ hoặc đưa toàn bộ cài đặt về mặc định</div>
+            </div>
+            <div class="ios-controls">
+              <button id="btn-reset-sub-settings" class="sf-pill" type="button">Dò lại Sub</button>
+              <button id="btn-reset-all" class="sf-pill" type="button">Reset mặc định</button>
+            </div>
           </div>
           <div class="ios-row">
             <div class="ios-info">

@@ -248,6 +248,7 @@ async function persistConfig() {
   if (activeMode) currentConfig.capture_mode = activeMode;
 
   currentConfig.auto_subtitle_mode = document.getElementById("auto_subtitle_mode").checked;
+  currentConfig.auto_lock_subtitle_band = document.getElementById("auto_lock_subtitle_band").checked;
   currentConfig.smart_subtitle_filter = document.getElementById("smart_subtitle_filter").checked;
   currentConfig.only_when_game_focused = document.getElementById("only_when_game_focused").checked;
   currentConfig.ocr_interval_ms = Number(document.getElementById("ocr_interval_ms").value) || 140;
@@ -330,6 +331,7 @@ function applyConfigFieldsToUi(cfg) {
   setModeSegmented(cfg.capture_mode, false);
 
   document.getElementById("auto_subtitle_mode").checked = cfg.auto_subtitle_mode ?? true;
+  document.getElementById("auto_lock_subtitle_band").checked = cfg.auto_lock_subtitle_band ?? true;
   document.getElementById("smart_subtitle_filter").checked = cfg.smart_subtitle_filter ?? true;
   document.getElementById("only_when_game_focused").checked = cfg.only_when_game_focused ?? true;
   document.getElementById("ocr_interval_ms").value = cfg.ocr_interval_ms;
@@ -337,6 +339,27 @@ function applyConfigFieldsToUi(cfg) {
   document.getElementById("vad_energy_threshold").value = cfg.vad_energy_threshold;
   document.getElementById("vad_silence_ms").value = cfg.vad_silence_ms;
   document.getElementById("echo_gate_enabled").checked = cfg.echo_gate_enabled;
+
+  document.getElementById("dubbing_enabled").checked = cfg.dubbing_enabled;
+  const volEl = document.getElementById("tts_volume");
+  volEl.value = cfg.tts_volume;
+  document.getElementById("vol-val").textContent = cfg.tts_volume;
+  updateRangeFill(volEl);
+
+  const spdEl = document.getElementById("tts_speed");
+  spdEl.value = cfg.tts_speed;
+  document.getElementById("speed-val").textContent = Number(cfg.tts_speed).toFixed(2);
+  updateRangeFill(spdEl);
+
+  document.getElementById("interrupt_previous_tts").checked = cfg.interrupt_previous_tts;
+
+  if (cfg.overlay) {
+    document.getElementById("overlay_enabled").checked = cfg.overlay.enabled;
+    document.getElementById("overlay_show_original").checked = cfg.overlay.show_original;
+    document.getElementById("overlay_font_size").value = cfg.overlay.font_size;
+    document.getElementById("overlay_bg_opacity").value = cfg.overlay.bg_opacity;
+    document.getElementById("overlay_width").value = cfg.overlay.width;
+  }
 }
 
 async function init() {
@@ -344,25 +367,6 @@ async function init() {
 
   currentConfig = await invoke("get_config");
   applyConfigFieldsToUi(currentConfig);
-
-  document.getElementById("dubbing_enabled").checked = currentConfig.dubbing_enabled;
-  const volEl = document.getElementById("tts_volume");
-  volEl.value = currentConfig.tts_volume;
-  document.getElementById("vol-val").textContent = currentConfig.tts_volume;
-  updateRangeFill(volEl);
-
-  const spdEl = document.getElementById("tts_speed");
-  spdEl.value = currentConfig.tts_speed;
-  document.getElementById("speed-val").textContent = Number(currentConfig.tts_speed).toFixed(2);
-  updateRangeFill(spdEl);
-
-  document.getElementById("interrupt_previous_tts").checked = currentConfig.interrupt_previous_tts;
-
-  document.getElementById("overlay_enabled").checked = currentConfig.overlay.enabled;
-  document.getElementById("overlay_show_original").checked = currentConfig.overlay.show_original;
-  document.getElementById("overlay_font_size").value = currentConfig.overlay.font_size;
-  document.getElementById("overlay_bg_opacity").value = currentConfig.overlay.bg_opacity;
-  document.getElementById("overlay_width").value = currentConfig.overlay.width;
 
   await renderAppMenu(true);
   await refreshAudioDevices(currentConfig.audio_device_name);
@@ -454,6 +458,25 @@ document.getElementById("btn-run").addEventListener("click", async () => {
     return;
   }
   await invoke("toggle_running");
+});
+
+async function handleResetSubTracker() {
+  await invoke("reset_subtitle_tracker");
+  setStatus("Đã mở khóa vùng sub: AI sẽ quét lại toàn màn hình từ đầu.", "ok");
+}
+
+document.getElementById("btn-reset-sub").addEventListener("click", handleResetSubTracker);
+document.getElementById("btn-reset-sub-settings").addEventListener("click", handleResetSubTracker);
+
+document.getElementById("btn-reset-all").addEventListener("click", async () => {
+  currentConfig = await invoke("reset_all_settings");
+  selectedHwnd = 0;
+  appPickerLabel.textContent = "Chọn cửa sổ game hoặc trình duyệt...";
+  applyConfigFieldsToUi(currentConfig);
+  applyFocusPillState();
+  updateRegionBadge(currentConfig?.ocr_region);
+  await renderAppMenu(false);
+  setStatus("Đã đưa toàn bộ cài đặt về mặc định như mới.", "ok");
 });
 
 document.getElementById("btn-mute").addEventListener("click", () => invoke("toggle_mute"));
