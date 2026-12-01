@@ -1,8 +1,8 @@
 use crate::audio;
-use crate::config::AppConfig;
+use crate::config::{AppConfig, OcrRegion};
 use crate::ocr;
 use crate::stt;
-use crate::text_filter::{normalize_text, RecentTextDeduplicator};
+use crate::text_filter::{normalize_text, text_similarity, RecentTextDeduplicator};
 use crate::translator::TranslatorEngine;
 use crate::tts::TtsEngine;
 use parking_lot::{Mutex, RwLock};
@@ -13,6 +13,161 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 use tauri::{AppHandle, Emitter};
 use tokio::sync::mpsc;
+
+const LOCK_STREAK_REQUIRED: u32 = 5;
+
+/// Learns the game's subtitle vertical band after 5 distinct dialogue hits in the same region,
+/// then crops scans to that band for ~3x faster OCR while probing full screen when quiet.
+struct AutoSubtitleTracker {
+    locked_norm: Option<(f32, f32)>,
+    streak_count: u32,
+    streak_y0: f32,
+    streak_y1: f32,
+    streak_center: f32,
+    last_seen_text: String,
+    last_sub_at: Instant,
+    last_probe_at: Instant,
+}
+
+impl AutoSubtitleTracker {
+    fn new() -> Self {
+        let now = Instant::now();
+        Self {
+            locked_norm: None,
+            streak_count: 0,
+            streak_y0: 0.0,
+            streak_y1: 0.0,
+            streak_center: 0.0,
+            last_seen_text: String::new(),
+            last_sub_at: now,
+            last_probe_at: now,
+        }
+    }
+
+    fn reset(&mut self) {
+        self.locked_norm = None;
+        self.streak_count = 0;
+        self.last_seen_text.clear();
+        let now = Instant::now();
+        self.last_sub_at = now;
+        self.last_probe_at = now;
+    }
+
+    fn current_scan_region(&self, full_band: &OcrRegion) -> (OcrRegion, bool) {
+        let Some((y0, y1)) = self.locked_norm else {
+            return (full_band.clone(), false);
+        };
+        let fh = full_band.height as f32;
+        let top_rel = (y0 * fh).round().max(0.0) as i32;
+        let bot_rel = (y1 * fh).round().min(fh) as i32;
+        let h = (bot_rel - top_rel).max(120).min(full_band.height as i32) as u32;
+        (
+            OcrRegion {
+                left: full_band.left,
+                top: full_band.top + top_rel,
+                width: full_band.width,
+                height: h,
+            },
+            true,
+        )
+    }
+
+    fn should_probe_full_band(&self) -> bool {
+        self.locked_norm.is_some()
+            && self.last_sub_at.elapsed() >= Duration::from_millis(1800)
+            && self.last_probe_at.elapsed() >= Duration::from_millis(1600)
+    }
+
+    fn mark_probe_run(&mut self) {
+        self.last_probe_at = Instant::now();
+    }
+
+    /// Updates band state with a detected subtitle. Returns `true` if lock state changed.
+    fn record_observation(
+        &mut self,
+        text: &str,
+        active_region: &OcrRegion,
+        full_band: &OcrRegion,
+        local_y: Option<(f32, f32)>,
+        was_probe: bool,
+    ) -> bool {
+        let alpha_cnt = text.chars().filter(|c| c.is_alphanumeric()).count();
+        if alpha_cnt < 6 || full_band.height == 0 {
+            return false;
+        }
+        let Some((ly0, ly1)) = local_y else {
+            return false;
+        };
+
+        let abs_y0 = active_region.top as f32 + ly0 * (active_region.height as f32);
+        let abs_y1 = active_region.top as f32 + ly1 * (active_region.height as f32);
+        let fh = full_band.height as f32;
+        let full_y0 = ((abs_y0 - full_band.top as f32) / fh).clamp(0.0, 1.0);
+        let full_y1 = ((abs_y1 - full_band.top as f32) / fh).clamp(full_y0, 1.0);
+        let full_center = (full_y0 + full_y1) * 0.5;
+
+        self.last_sub_at = Instant::now();
+
+        if was_probe {
+            if let Some((lock0, lock1)) = self.locked_norm {
+                if full_center < lock0 - 0.04 || full_center > lock1 + 0.04 {
+                    // Dialogue shifted to another area on screen -> unlock & track new band
+                    self.locked_norm = None;
+                    self.streak_count = 1;
+                    self.streak_y0 = full_y0;
+                    self.streak_y1 = full_y1;
+                    self.streak_center = full_center;
+                    self.last_seen_text = text.to_string();
+                    return true;
+                }
+            }
+            return false;
+        }
+
+        if self.locked_norm.is_some() {
+            return false;
+        }
+
+        // Only advance confidence streak when reading genuinely distinct dialogue lines
+        if !self.last_seen_text.is_empty() && text_similarity(text, &self.last_seen_text) >= 0.78 {
+            return false;
+        }
+        self.last_seen_text = text.to_string();
+
+        if self.streak_count == 0 || (full_center - self.streak_center).abs() > 0.14 {
+            self.streak_count = 1;
+            self.streak_y0 = full_y0;
+            self.streak_y1 = full_y1;
+            self.streak_center = full_center;
+            return false;
+        }
+
+        self.streak_y0 = self.streak_y0.min(full_y0);
+        self.streak_y1 = self.streak_y1.max(full_y1);
+        self.streak_center = (self.streak_y0 + self.streak_y1) * 0.5;
+        self.streak_count += 1;
+
+        if self.streak_count >= LOCK_STREAK_REQUIRED {
+            let mut lo = (self.streak_y0 - 0.08).clamp(0.0, 1.0);
+            let mut hi = (self.streak_y1 + 0.06).clamp(0.0, 1.0);
+            if hi - lo < 0.26 {
+                let extra = (0.26 - (hi - lo)) * 0.5;
+                lo = (lo - extra).clamp(0.0, 1.0);
+                hi = (hi + extra).clamp(0.0, 1.0);
+                if hi - lo < 0.26 {
+                    if lo == 0.0 {
+                        hi = 0.26f32.min(1.0);
+                    } else {
+                        lo = (hi - 0.26).max(0.0);
+                    }
+                }
+            }
+            self.locked_norm = Some((lo, hi));
+            return true;
+        }
+        false
+    }
+}
 
 #[derive(Debug, Clone, Serialize)]
 pub struct SubtitleEvent {
@@ -180,8 +335,11 @@ impl PipelineManager {
 
         tauri::async_runtime::spawn(async move {
             let mut prev_luma: Option<Vec<u8>> = None;
+            let mut probe_luma: Option<Vec<u8>> = None;
             let mut was_focus_paused = false;
             let ocr_seq = Arc::new(AtomicU64::new(0));
+            let mut sub_tracker = AutoSubtitleTracker::new();
+            let mut last_full_size: Option<(u32, u32)> = None;
 
             while !stop_flag.load(Ordering::Relaxed) {
                 let cfg = cfg_lock.read().clone();
@@ -190,6 +348,8 @@ impl PipelineManager {
 
                 if ocr_reset.swap(false, Ordering::Relaxed) {
                     prev_luma = None;
+                    probe_luma = None;
+                    sub_tracker.reset();
                 }
 
                 let target_locked = cur_hwnd != 0 || !cfg.target_process.trim().is_empty();
@@ -208,22 +368,39 @@ impl PipelineManager {
                     let _ = app.emit("focus-paused", false);
                 }
 
-                // In Auto Subtitle Mode, dynamically scan the clean lower-center band of the target window
-                // (never locking irreversibly onto one narrow Y position so both cutscene and HUD subs work!)
-                let active_region = if cfg.auto_subtitle_mode {
+                // In Auto Subtitle Mode, start on the full window band (`subtitle_scan_band`), then auto-lock
+                // onto the learned subtitle band after 5 distinct lines, probing full screen only when quiet.
+                let (active_region, full_band_opt, is_probe) = if cfg.auto_subtitle_mode {
                     if let Some(win) =
                         crate::window_focus::find_target_window(cur_hwnd, &cfg.target_process)
                     {
-                        Some(crate::window_focus::subtitle_scan_band(&win.rect))
+                        let full_band = crate::window_focus::subtitle_scan_band(&win.rect);
+                        if let Some((pw, ph)) = last_full_size {
+                            if pw.abs_diff(full_band.width) > 40 || ph.abs_diff(full_band.height) > 40 {
+                                sub_tracker.reset();
+                                prev_luma = None;
+                                probe_luma = None;
+                            }
+                        }
+                        last_full_size = Some((full_band.width, full_band.height));
+                        if sub_tracker.should_probe_full_band() {
+                            sub_tracker.mark_probe_run();
+                            (Some(full_band.clone()), Some(full_band), true)
+                        } else {
+                            let (scan, _) = sub_tracker.current_scan_region(&full_band);
+                            (Some(scan), Some(full_band), false)
+                        }
                     } else if cfg.ocr_region.is_valid() {
-                        Some(cfg.ocr_region.clone())
+                        sub_tracker.reset();
+                        (Some(cfg.ocr_region.clone()), None, false)
                     } else {
-                        None
+                        (None, None, false)
                     }
                 } else if cfg.ocr_region.is_valid() {
-                    Some(cfg.ocr_region.clone())
+                    sub_tracker.reset();
+                    (Some(cfg.ocr_region.clone()), None, false)
                 } else {
-                    None
+                    (None, None, false)
                 };
 
                 if let Some(region) = active_region {
@@ -235,7 +412,8 @@ impl PipelineManager {
                         Ok(Ok((w, h, mut rgba))) => {
                             ocr::mask_excluded_rects(&mut rgba, w, h, &region, &exclude_rects);
                             let luma = ocr::downsample_luma(&rgba, w, h);
-                            let (diff, row_diff) = match &prev_luma {
+                            let ref_luma = if is_probe { &probe_luma } else { &prev_luma };
+                            let (diff, row_diff) = match ref_luma {
                                 Some(prev) => (
                                     ocr::mean_luma_diff(prev, &luma),
                                     ocr::peak_row_luma_diff(prev, &luma),
@@ -250,7 +428,7 @@ impl PipelineManager {
                                 let mut cur_h = h;
                                 let mut cur_rgba = rgba;
                                 let mut cur_luma = luma;
-                                if row_diff < 22.0 && (diff < 12.0 || row_diff >= 6.5) {
+                                if !is_probe && row_diff < 22.0 && (diff < 12.0 || row_diff >= 6.5) {
                                     for _ in 0..3 {
                                         tokio::time::sleep(Duration::from_millis(45)).await;
                                         if stop_flag.load(Ordering::Relaxed) {
@@ -278,12 +456,30 @@ impl PipelineManager {
                                     }
                                 }
                                 let (w, h, rgba, luma) = (cur_w, cur_h, cur_rgba, cur_luma);
-                                prev_luma = Some(luma);
+                                if is_probe {
+                                    probe_luma = Some(luma);
+                                } else {
+                                    prev_luma = Some(luma);
+                                }
                                 let t0 = Instant::now();
 
-                                match ocr::run_ocr(&client, rgba, w, h, &cfg, region, exclude_rects).await {
-                                    Ok(raw_text) if !raw_text.trim().is_empty() => {
-                                        if let Some(delta_text) = extract_dedup_delta(&dedup, &cfg, &raw_text) {
+                                match ocr::run_ocr(&client, rgba, w, h, &cfg, region.clone(), exclude_rects).await {
+                                    Ok(outcome) if !outcome.text.trim().is_empty() => {
+                                        if let Some(full_band) = &full_band_opt {
+                                            if sub_tracker.record_observation(
+                                                &outcome.text,
+                                                &region,
+                                                full_band,
+                                                outcome.norm_y_range,
+                                                is_probe,
+                                            ) {
+                                                prev_luma = None;
+                                                probe_luma = None;
+                                            }
+                                        }
+                                        if let Some(delta_text) =
+                                            extract_dedup_delta(&dedup, &cfg, &outcome.text)
+                                        {
                                             let my_seq = ocr_seq.fetch_add(1, Ordering::SeqCst) + 1;
                                             let app_c = app.clone();
                                             let client_c = client.clone();
@@ -482,3 +678,62 @@ async fn process_extracted_text(
 }
 
 use tauri::Manager;
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn full_band_1080p() -> OcrRegion {
+        OcrRegion {
+            left: 192,
+            top: 54,
+            width: 1536,
+            height: 1015,
+        }
+    }
+
+    #[test]
+    fn tracker_requires_5_distinct_lines_before_locking_and_unlocks_on_shift() {
+        let full = full_band_1080p();
+        let mut t = AutoSubtitleTracker::new();
+
+        // Repeating the same line 5 times must NOT inflate streak to lock
+        for _ in 0..5 {
+            assert!(!t.record_observation("Wait for me right here.", &full, &full, Some((0.82, 0.87)), false));
+        }
+        assert!(t.locked_norm.is_none());
+
+        // Hits 2..4 distinct lines still stay unlocked (user noted 2 was too few)
+        for line in [
+            "Look, we need to move fast now.",
+            "Keep your head down behind the car.",
+            "They are coming down the alley!",
+        ] {
+            assert!(!t.record_observation(line, &full, &full, Some((0.81, 0.88)), false));
+            assert!(t.locked_norm.is_none());
+        }
+
+        // 5th distinct line at the same band triggers clean tight lock
+        assert!(t.record_observation(
+            "Get inside before anyone spots us!",
+            &full,
+            &full,
+            Some((0.82, 0.89)),
+            false
+        ));
+        let (locked_scan, is_locked) = t.current_scan_region(&full);
+        assert!(is_locked);
+        assert!(locked_scan.height < full.height / 2);
+        assert!(locked_scan.top > full.top + 400);
+
+        // Full-band probe detecting dialogue moved to top RPG box unlocks immediately
+        assert!(t.record_observation(
+            "Welcome traveler, please choose your path.",
+            &full,
+            &full,
+            Some((0.08, 0.16)),
+            true
+        ));
+        assert!(t.locked_norm.is_none());
+    }
+}

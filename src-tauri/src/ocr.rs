@@ -831,6 +831,31 @@ pub fn ocr_readability_score(text: &str) -> i32 {
     score
 }
 
+#[derive(Debug, Clone)]
+pub struct OcrOutcome {
+    pub text: String,
+    pub norm_y_range: Option<(f32, f32)>,
+}
+
+fn kept_norm_y_range(kept: &[&OcrLineBox], img_h: u32) -> Option<(f32, f32)> {
+    if kept.is_empty() || img_h == 0 {
+        return None;
+    }
+    let min_y = kept
+        .iter()
+        .map(|l| l.y)
+        .fold(f32::INFINITY, f32::min);
+    let max_b = kept
+        .iter()
+        .map(|l| l.y + l.height)
+        .fold(0.0f32, f32::max);
+    if !min_y.is_finite() || max_b <= min_y {
+        return None;
+    }
+    let h = img_h as f32;
+    Some(((min_y / h).clamp(0.0, 1.0), (max_b / h).clamp(0.0, 1.0)))
+}
+
 fn join_ocr_lines<'a>(lines: impl IntoIterator<Item = &'a OcrLineBox>) -> String {
     lines
         .into_iter()
@@ -850,7 +875,7 @@ pub fn windows_ocr_rgba(
     spatial_filter: bool,
     scan_region: &OcrRegion,
     exclude_rects: &[OcrRegion],
-) -> Result<String, String> {
+) -> Result<OcrOutcome, String> {
     // If user selected a compact custom box (< 900px wide & < 260px tall), upscale it immediately before Pass 1
     let (pass1_w, pass1_h, pass1_rgba, scale_used) = if width < 900 && height < 260 {
         if let Some((uw, uh, up)) =
@@ -881,9 +906,13 @@ pub fn windows_ocr_rgba(
         raw_lines
     };
     let kept = select_subtitle_lines_multi(&lines, scan_region, spatial_filter, exclude_rects);
+    let y_range = kept_norm_y_range(&kept, height);
     let pass1_text = join_ocr_lines(kept.iter().copied());
     if kept.is_empty() {
-        return Ok(pass1_text);
+        return Ok(OcrOutcome {
+            text: pass1_text,
+            norm_y_range: None,
+        });
     }
 
     // Pass 2: if subtitles were read at small pixel height (< 44px) inside a larger capture frame,
@@ -934,12 +963,18 @@ pub fn windows_ocr_rgba(
                 }
             }
             if let Some(best) = candidates.into_iter().max_by_key(|s| ocr_readability_score(s)) {
-                return Ok(best);
+                return Ok(OcrOutcome {
+                    text: best,
+                    norm_y_range: y_range,
+                });
             }
         }
     }
 
-    Ok(pass1_text)
+    Ok(OcrOutcome {
+        text: pass1_text,
+        norm_y_range: y_range,
+    })
 }
 
 fn encode_png_b64(rgba: &[u8], width: u32, height: u32) -> Result<String, String> {
@@ -959,17 +994,23 @@ pub async fn run_ocr(
     cfg: &AppConfig,
     scan_region: OcrRegion,
     exclude_rects: Vec<OcrRegion>,
-) -> Result<String, String> {
+) -> Result<OcrOutcome, String> {
     match cfg.ocr_engine.as_str() {
         "gemini_vision" => match ocr_gemini_vision(client, &rgba, width, height, cfg).await {
-            Ok(txt) => Ok(txt),
+            Ok(txt) => Ok(OcrOutcome {
+                text: txt,
+                norm_y_range: None,
+            }),
             Err(VisionErr::Fatal(e)) => Err(e),
             Err(VisionErr::Fallback) => {
                 run_local_ocr_blocking(rgba, width, height, cfg, scan_region, exclude_rects).await
             }
         },
         "openai_vision" => match ocr_openai_vision(client, &rgba, width, height, cfg).await {
-            Ok(txt) => Ok(txt),
+            Ok(txt) => Ok(OcrOutcome {
+                text: txt,
+                norm_y_range: None,
+            }),
             Err(VisionErr::Fatal(e)) => Err(e),
             Err(VisionErr::Fallback) => {
                 run_local_ocr_blocking(rgba, width, height, cfg, scan_region, exclude_rects).await
@@ -994,7 +1035,7 @@ async fn run_local_ocr_blocking(
     cfg: &AppConfig,
     scan_region: OcrRegion,
     exclude_rects: Vec<OcrRegion>,
-) -> Result<String, String> {
+) -> Result<OcrOutcome, String> {
     let lang = cfg.source_lang.clone();
     let spatial = cfg.smart_subtitle_filter;
     let try_paddle = crate::ocr_paddle::is_available_for_lang(&lang);
@@ -1007,7 +1048,11 @@ async fn run_local_ocr_blocking(
                     spatial,
                     &exclude_rects,
                 );
-                return Ok(join_ocr_lines(kept.iter().copied()));
+                let norm_y_range = kept_norm_y_range(&kept, height);
+                return Ok(OcrOutcome {
+                    text: join_ocr_lines(kept.iter().copied()),
+                    norm_y_range,
+                });
             }
         }
         windows_ocr_rgba(
@@ -1031,7 +1076,7 @@ async fn run_windows_ocr_blocking(
     cfg: &AppConfig,
     scan_region: OcrRegion,
     exclude_rects: Vec<OcrRegion>,
-) -> Result<String, String> {
+) -> Result<OcrOutcome, String> {
     let lang = cfg.source_lang.clone();
     let spatial = cfg.smart_subtitle_filter;
     tokio::task::spawn_blocking(move || {
