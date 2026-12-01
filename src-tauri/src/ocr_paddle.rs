@@ -101,11 +101,15 @@ mod imp {
         if width == 0 || height == 0 || rgba.len() < (width as usize) * (height as usize) * 4 {
             return Ok(Vec::new());
         }
-        let mut rgb = Vec::with_capacity((width as usize) * (height as usize) * 3);
-        for px in rgba[..(width as usize) * (height as usize) * 4].chunks_exact(4) {
-            rgb.push(px[0]);
-            rgb.push(px[1]);
-            rgb.push(px[2]);
+        let pixel_count = (width as usize) * (height as usize);
+        let mut rgb = vec![0u8; pixel_count * 3];
+        for (dst, px) in rgb
+            .chunks_exact_mut(3)
+            .zip(rgba[..pixel_count * 4].chunks_exact(4))
+        {
+            dst[0] = px[0];
+            dst[1] = px[1];
+            dst[2] = px[2];
         }
         let rgb_img = RgbImage::from_raw(width, height, rgb)
             .ok_or_else(|| "Invalid RGB frame buffer".to_string())?;
