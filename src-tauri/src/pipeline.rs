@@ -80,6 +80,7 @@ impl PipelineManager {
         self.translator.clear_history();
 
         let mode = self.cfg.read().capture_mode.clone();
+        self.prewarm_ai_models();
 
         if mode == "screen_ocr" || mode == "both" {
             self.spawn_ocr_loop(app.clone());
@@ -90,6 +91,64 @@ impl PipelineManager {
 
         let _ = app.emit("pipeline-status", true);
         true
+    }
+
+    pub fn prewarm_ai_models(&self) {
+        let cfg = self.cfg.read().clone();
+        let client = self.client.clone();
+        let key = cfg.ai_api_key.trim().to_string();
+        if key.is_empty() {
+            return;
+        }
+        tauri::async_runtime::spawn(async move {
+            let base_url = cfg.ai_base_url.trim().trim_end_matches('/').to_string();
+            match cfg.translator_engine.as_str() {
+                "gemini" => {
+                    let _ = crate::ai_models::get_candidate_models(
+                        &client,
+                        crate::ai_models::ProviderKind::Gemini,
+                        crate::ai_models::ModelCapability::Text,
+                        "https://generativelanguage.googleapis.com/v1beta",
+                        &key,
+                        &cfg.ai_model,
+                    )
+                    .await;
+                }
+                "groq" => {
+                    let url = if base_url.is_empty() {
+                        "https://api.groq.com/openai/v1"
+                    } else {
+                        base_url.as_str()
+                    };
+                    let _ = crate::ai_models::get_candidate_models(
+                        &client,
+                        crate::ai_models::ProviderKind::Groq,
+                        crate::ai_models::ModelCapability::Text,
+                        url,
+                        &key,
+                        &cfg.ai_model,
+                    )
+                    .await;
+                }
+                "openai" => {
+                    let url = if base_url.is_empty() {
+                        "https://api.openai.com/v1"
+                    } else {
+                        base_url.as_str()
+                    };
+                    let _ = crate::ai_models::get_candidate_models(
+                        &client,
+                        crate::ai_models::ProviderKind::OpenAi,
+                        crate::ai_models::ModelCapability::Text,
+                        url,
+                        &key,
+                        &cfg.ai_model,
+                    )
+                    .await;
+                }
+                _ => {}
+            }
+        });
     }
 
     pub fn stop(&self, app: &AppHandle) -> bool {
@@ -116,6 +175,7 @@ impl PipelineManager {
         tauri::async_runtime::spawn(async move {
             let mut prev_luma: Option<Vec<u8>> = None;
             let mut was_focus_paused = false;
+            let ocr_seq = Arc::new(AtomicU64::new(0));
 
             while !stop_flag.load(Ordering::Relaxed) {
                 let cfg = cfg_lock.read().clone();
@@ -176,10 +236,10 @@ impl PipelineManager {
                             };
 
                             if diff >= cfg.ocr_diff_threshold || row_diff >= 6.5 {
-                                // Wait ~140ms when subtle diff suggests a fade-in so text becomes opaque;
-                                // crisp dialogue switches (diff >= 7.5) run with 0ms settle lag.
-                                let (w, h, rgba, luma) = if diff < 7.5 && row_diff < 18.0 {
-                                    tokio::time::sleep(Duration::from_millis(140)).await;
+                                // Wait ~100ms only when concentrated row diff suggests a fading-in subtitle;
+                                // crisp dialogue switches or gentle camera movement run with 0ms settle lag.
+                                let (w, h, rgba, luma) = if diff < 7.5 && row_diff >= 8.5 && row_diff < 18.0 {
+                                    tokio::time::sleep(Duration::from_millis(100)).await;
                                     if stop_flag.load(Ordering::Relaxed) {
                                         break;
                                     }
@@ -218,18 +278,29 @@ impl PipelineManager {
 
                                 match ocr::run_ocr(&client, rgba, w, h, &cfg, region, exclude_self).await {
                                     Ok(raw_text) if !raw_text.trim().is_empty() => {
-                                        process_extracted_text(
-                                            &app,
-                                            &client,
-                                            &dedup,
-                                            &translator,
-                                            &tts,
-                                            &cfg,
-                                            raw_text,
-                                            "OCR",
-                                            t0,
-                                        )
-                                        .await;
+                                        if let Some(delta_text) = extract_dedup_delta(&dedup, &cfg, &raw_text) {
+                                            let my_seq = ocr_seq.fetch_add(1, Ordering::SeqCst) + 1;
+                                            let app_c = app.clone();
+                                            let client_c = client.clone();
+                                            let translator_c = translator.clone();
+                                            let tts_c = tts.clone();
+                                            let cfg_c = cfg.clone();
+                                            let seq_c = ocr_seq.clone();
+                                            tauri::async_runtime::spawn(async move {
+                                                translate_and_emit(
+                                                    &app_c,
+                                                    &client_c,
+                                                    &translator_c,
+                                                    &tts_c,
+                                                    &cfg_c,
+                                                    delta_text,
+                                                    "OCR",
+                                                    t0,
+                                                    Some((&seq_c, my_seq)),
+                                                )
+                                                .await;
+                                            });
+                                        }
                                     }
                                     Ok(_) => {}
                                     Err(err) => {
@@ -311,30 +382,39 @@ impl PipelineManager {
     }
 }
 
-#[allow(clippy::too_many_arguments)]
-async fn process_extracted_text(
-    app: &AppHandle,
-    client: &Client,
+fn extract_dedup_delta(
     dedup: &Arc<Mutex<RecentTextDeduplicator>>,
-    translator: &Arc<TranslatorEngine>,
-    tts: &Arc<TtsEngine>,
     cfg: &AppConfig,
-    raw_text: String,
-    tag: &str,
-    started: Instant,
-) {
-    let normalized = normalize_text(&raw_text);
+    raw_text: &str,
+) -> Option<String> {
+    let normalized = normalize_text(raw_text);
     let cleaned = if (cfg.source_lang == "en" || cfg.source_lang == "auto") && normalized.is_ascii() {
         crate::text_filter::fix_ocr_english_glitches(&normalized)
     } else {
         normalized
     };
-    let Some(delta_text) = dedup.lock().accept_or_extract_delta(&cleaned) else {
-        return;
-    };
+    dedup.lock().accept_or_extract_delta(&cleaned)
+}
 
+#[allow(clippy::too_many_arguments)]
+async fn translate_and_emit(
+    app: &AppHandle,
+    client: &Client,
+    translator: &Arc<TranslatorEngine>,
+    tts: &Arc<TtsEngine>,
+    cfg: &AppConfig,
+    delta_text: String,
+    tag: &str,
+    started: Instant,
+    latest_seq: Option<(&Arc<AtomicU64>, u64)>,
+) {
     match translator.translate(client, &delta_text, cfg).await {
         Ok(translated) if !translated.trim().is_empty() => {
+            if let Some((seq_arc, my_seq)) = latest_seq {
+                if seq_arc.load(Ordering::Relaxed) != my_seq {
+                    return;
+                }
+            }
             let event = SubtitleEvent {
                 source_tag: tag.to_string(),
                 original_text: delta_text,
@@ -357,6 +437,24 @@ async fn process_extracted_text(
             let _ = app.emit("pipeline-error", format!("Translate error: {err}"));
         }
     }
+}
+
+#[allow(clippy::too_many_arguments)]
+async fn process_extracted_text(
+    app: &AppHandle,
+    client: &Client,
+    dedup: &Arc<Mutex<RecentTextDeduplicator>>,
+    translator: &Arc<TranslatorEngine>,
+    tts: &Arc<TtsEngine>,
+    cfg: &AppConfig,
+    raw_text: String,
+    tag: &str,
+    started: Instant,
+) {
+    let Some(delta_text) = extract_dedup_delta(dedup, cfg, &raw_text) else {
+        return;
+    };
+    translate_and_emit(app, client, translator, tts, cfg, delta_text, tag, started, None).await;
 }
 
 use tauri::Manager;

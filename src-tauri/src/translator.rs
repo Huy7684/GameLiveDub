@@ -511,7 +511,7 @@ impl TranslatorEngine {
         let mut last_err = String::from("Gemini Translate failed");
         for model in candidates.into_iter().take(4) {
             let url = format!("{GEMINI_BASE_URL}/models/{model}:generateContent?key={key}");
-            let mut gen_cfg = json!({ "temperature": 0.2, "maxOutputTokens": 256 });
+            let mut gen_cfg = json!({ "temperature": 0.2, "maxOutputTokens": 512 });
             if model.contains("2.5") && !model.contains("pro") {
                 gen_cfg["thinkingConfig"] = json!({ "thinkingBudget": 0 });
             }
@@ -615,7 +615,7 @@ impl TranslatorEngine {
             let mut payload = json!({
                 "model": model,
                 "temperature": 0.2,
-                "max_tokens": 256,
+                "max_tokens": 512,
                 "messages": [
                     { "role": "system", "content": sys },
                     { "role": "user", "content": user }

@@ -63,7 +63,7 @@
       text-shadow: 0 2px 8px rgba(0, 0, 0, 0.9);
       overflow: hidden;
       display: -webkit-box;
-      -webkit-line-clamp: 3;
+      -webkit-line-clamp: 6;
       -webkit-box-orient: vertical;
     }
   </style>
@@ -114,7 +114,11 @@
 
       const translated = s.translated_text || "";
       // Slightly shrink font for very long dialogue lines so nothing ever clips vertically
-      const adjFont = translated.length > 120 ? Math.max(13, baseFont - 3) : baseFont;
+      const adjFont = translated.length > 220
+        ? Math.max(12, baseFont - 5)
+        : translated.length > 120
+        ? Math.max(13, baseFont - 3)
+        : baseFont;
       transEl.style.fontSize = `${adjFont}px`;
       transEl.textContent = translated;
 

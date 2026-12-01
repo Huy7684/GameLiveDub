@@ -182,8 +182,8 @@ pub fn select_subtitle_lines<'a>(
                 {
                     continue;
                 }
-                // Drop side-margin HUD button hints outside center subtitle column
-                if line.width < img_w * 0.28 && (cx < 0.20 || cx > 0.80) {
+                // Drop tiny side-margin HUD button hints outside main subtitle column (keep left-aligned wrapped words)
+                if line.width < img_w * 0.16 && (cx < 0.12 || cx > 0.88) {
                     continue;
                 }
                 // Drop small in-world wall signs / prop labels floating in middle-upper 3D scenes
@@ -203,11 +203,12 @@ pub fn select_subtitle_lines<'a>(
     let mut sorted = candidates;
     sorted.sort_by(|a, b| a.y.total_cmp(&b.y));
 
+    let max_line_gap = (img_h * 0.065).clamp(48.0, 96.0);
     let mut clusters: Vec<Vec<&'a OcrLineBox>> = Vec::new();
     for line in sorted {
         if let Some(last) = clusters.last_mut() {
             let prev_bottom = last.last().map(|l| l.y + l.height).unwrap_or(0.0);
-            if (line.y - prev_bottom).abs() <= 46.0 {
+            if (line.y - prev_bottom).abs() <= max_line_gap {
                 last.push(line);
                 continue;
             }

@@ -39,7 +39,7 @@ fn sync_overlay_window(app: &AppHandle, cfg: &AppConfig) {
         let _ = ov.set_content_protected(true);
         let _ = ov.set_ignore_cursor_events(cfg.overlay.locked);
         let _ = ov.set_position(PhysicalPosition::new(cfg.overlay.x, cfg.overlay.y));
-        let _ = ov.set_size(PhysicalSize::new(cfg.overlay.width.clamp(380, 2200), 195));
+        let _ = ov.set_size(PhysicalSize::new(cfg.overlay.width.clamp(380, 2200), 260));
         if cfg.overlay.enabled && !cfg.overlay.locked {
             let _ = ov.show();
         } else if !cfg.overlay.enabled {

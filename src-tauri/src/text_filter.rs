@@ -154,9 +154,15 @@ impl RecentTextDeduplicator {
         }
         let now = Instant::now();
 
+        let cleaned_chars = cleaned.chars().count();
         for (prev, ts) in &self.history {
-            if now.duration_since(*ts) <= self.cooldown && text_similarity(&cleaned, prev) >= self.threshold {
-                return None;
+            if now.duration_since(*ts) <= self.cooldown {
+                // Never drop a sentence as "duplicate" if it grew noticeably longer than the previous frame
+                // (e.g. long subtitle finishing fade-in or typewriter reveal).
+                let grew_longer = cleaned_chars > prev.chars().count() + 3;
+                if !grew_longer && text_similarity(&cleaned, prev) >= self.threshold {
+                    return None;
+                }
             }
         }
 
@@ -208,6 +214,12 @@ mod tests {
                 .as_deref(),
             Some("and step inside quietly.")
         );
+        // Even if similarity >= 0.85, growing a long sentence by a few trailing words must NOT be dropped
+        let mut d2 = RecentTextDeduplicator::new(0.85, 12.0, 10);
+        let partial = "You must go inside the dark forest before midnight falls and find the";
+        let full = "You must go inside the dark forest before midnight falls and find the lost key.";
+        assert_eq!(d2.accept_or_extract_delta(partial).as_deref(), Some(partial));
+        assert_eq!(d2.accept_or_extract_delta(full).as_deref(), Some("lost key."));
     }
 
     #[test]
