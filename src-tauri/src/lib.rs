@@ -205,9 +205,20 @@ fn parse_semver(s: &str) -> (u32, u32, u32) {
 fn open_releases_page() {
     #[cfg(windows)]
     {
-        let _ = std::process::Command::new("cmd")
-            .args(["/C", "start", "https://github.com/Huy7684/GameLiveDub/releases"])
-            .spawn();
+        use windows::core::w;
+        use windows::Win32::UI::Shell::ShellExecuteW;
+        use windows::Win32::UI::WindowsAndMessaging::SW_SHOWNORMAL;
+
+        unsafe {
+            let _ = ShellExecuteW(
+                None,
+                None,
+                w!("https://github.com/Huy7684/GameLiveDub/releases"),
+                None,
+                None,
+                SW_SHOWNORMAL,
+            );
+        }
     }
 }
 

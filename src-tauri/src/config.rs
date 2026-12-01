@@ -109,7 +109,7 @@ impl Default for AppConfig {
             ocr_diff_threshold: 2.8,
             ocr_region: OcrRegion::default(),
             audio_device_name: String::new(),
-            stt_engine: "windows_speech".into(),
+            stt_engine: "groq_whisper".into(),
             vad_energy_threshold: 0.015,
             vad_silence_ms: 450,
             vad_max_phrase_ms: 3800,

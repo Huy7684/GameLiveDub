@@ -60,29 +60,19 @@ pub async fn transcribe(client: &Client, samples: &[i16], cfg: &AppConfig) -> Re
     if samples.is_empty() {
         return Ok(String::new());
     }
+    let key = if cfg.stt_api_key.trim().is_empty() {
+        cfg.ai_api_key.trim()
+    } else {
+        cfg.stt_api_key.trim()
+    };
+
+    // In "both" mode, silently skip Audio STT if no API key is configured yet so Screen OCR runs cleanly
+    if key.is_empty() && cfg.capture_mode == "both" {
+        return Ok(String::new());
+    }
+
     match cfg.stt_engine.as_str() {
-        "groq_whisper" => {
-            let key = if cfg.stt_api_key.trim().is_empty() {
-                cfg.ai_api_key.trim()
-            } else {
-                cfg.stt_api_key.trim()
-            };
-            transcribe_whisper(
-                client,
-                samples,
-                "https://api.groq.com/openai/v1/audio/transcriptions",
-                "whisper-large-v3-turbo",
-                key,
-                &cfg.source_lang,
-            )
-            .await
-        }
         "openai_whisper" => {
-            let key = if cfg.stt_api_key.trim().is_empty() {
-                cfg.ai_api_key.trim()
-            } else {
-                cfg.stt_api_key.trim()
-            };
             transcribe_whisper(
                 client,
                 samples,
@@ -95,63 +85,17 @@ pub async fn transcribe(client: &Client, samples: &[i16], cfg: &AppConfig) -> Re
         }
         "gemini_audio" => transcribe_gemini_audio(client, samples, cfg).await,
         "google_speech" => transcribe_google_with_key(client, samples, cfg).await,
-        _ => transcribe_windows_offline(samples, &cfg.source_lang).await,
-    }
-}
-
-async fn transcribe_windows_offline(samples: &[i16], source_lang: &str) -> Result<String, String> {
-    #[cfg(not(windows))]
-    {
-        let _ = (samples, source_lang);
-        return Err("Windows Speech STT is only supported on Windows".into());
-    }
-    #[cfg(windows)]
-    {
-        use std::os::windows::process::CommandExt;
-        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
-
-        let wav = pcm16_to_wav_bytes(samples, 16_000)?;
-        let lang_tag = google_speech_lang(source_lang).to_string();
-
-        tokio::task::spawn_blocking(move || {
-            let tmp_path = std::env::temp_dir().join(format!(
-                "gamelivedub_stt_{}_{}.wav",
-                std::process::id(),
-                std::time::SystemTime::now()
-                    .duration_since(std::time::UNIX_EPOCH)
-                    .map(|d| d.as_millis())
-                    .unwrap_or(0)
-            ));
-            std::fs::write(&tmp_path, &wav).map_err(|e| format!("WAV write error: {e}"))?;
-
-            let script = format!(
-                "$ErrorActionPreference='Stop'; \
-                 Add-Type -AssemblyName System.Speech; \
-                 $c = New-Object System.Globalization.CultureInfo('{lang}'); \
-                 try {{ $r = New-Object System.Speech.Recognition.SpeechRecognitionEngine($c) }} catch {{ $r = New-Object System.Speech.Recognition.SpeechRecognitionEngine }}; \
-                 $r.LoadGrammar((New-Object System.Speech.Recognition.DictationGrammar)); \
-                 $r.SetInputToWaveFile('{path}'); \
-                 $res = $r.Recognize(); \
-                 $r.Dispose(); \
-                 if ($res -ne $null) {{ [Console]::OutputEncoding=[System.Text.Encoding]::UTF8; Write-Output $res.Text }}",
-                lang = lang_tag,
-                path = tmp_path.to_string_lossy().replace('\'', "''")
-            );
-
-            let out = std::process::Command::new("powershell")
-                .args(["-NoProfile", "-NonInteractive", "-Command", &script])
-                .creation_flags(CREATE_NO_WINDOW)
-                .output();
-            let _ = std::fs::remove_file(&tmp_path);
-
-            let out = out.map_err(|e| format!("Windows Speech error: {e}"))?;
-            if !out.status.success() {
-                return Ok(String::new());
-            }
-            Ok(String::from_utf8_lossy(&out.stdout).trim().to_string())
-        })
-        .await
-        .map_err(|e| format!("STT join error: {e}"))?
+        _ => {
+            transcribe_whisper(
+                client,
+                samples,
+                "https://api.groq.com/openai/v1/audio/transcriptions",
+                "whisper-large-v3-turbo",
+                key,
+                &cfg.source_lang,
+            )
+            .await
+        }
     }
 }
 
@@ -162,7 +106,7 @@ async fn transcribe_google_with_key(
 ) -> Result<String, String> {
     let key = cfg.stt_api_key.trim();
     if key.is_empty() {
-        return Err("Hãy nhập Google Speech API Key vào ô STT API Key (hoặc chọn Windows Speech Offline)".into());
+        return Err("Chế độ Âm thanh cần nhập STT API Key (khuyên dùng Groq Whisper miễn phí)".into());
     }
     let pcm_bytes = pcm16_to_le_bytes(samples);
     let lang = google_speech_lang(&cfg.source_lang);
@@ -211,7 +155,7 @@ async fn transcribe_whisper(
     source_lang: &str,
 ) -> Result<String, String> {
     if api_key.is_empty() {
-        return Err("Thiếu API Key cho Whisper STT".into());
+        return Err("Chế độ Âm thanh cần nhập API Key (Groq miễn phí tại console.groq.com hoặc OpenAI)".into());
     }
     let wav = pcm16_to_wav_bytes(samples, 16_000)?;
     let part = Part::bytes(wav)
