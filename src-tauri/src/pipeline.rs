@@ -223,6 +223,8 @@ impl PipelineManager {
 
     pub fn reset_ocr_diff(&self) {
         self.ocr_reset.store(true, Ordering::Relaxed);
+        self.dedup.lock().clear();
+        self.translator.clear_history();
     }
 
     pub fn start(&self, app: AppHandle) -> bool {
@@ -340,6 +342,7 @@ impl PipelineManager {
             let ocr_seq = Arc::new(AtomicU64::new(0));
             let mut sub_tracker = AutoSubtitleTracker::new();
             let mut last_full_size: Option<(u32, u32)> = None;
+            let mut last_win_hwnd: Option<u64> = None;
 
             while !stop_flag.load(Ordering::Relaxed) {
                 let cfg = cfg_lock.read().clone();
@@ -375,12 +378,21 @@ impl PipelineManager {
                         crate::window_focus::find_target_window(cur_hwnd, &cfg.target_process)
                     {
                         let full_band = crate::window_focus::subtitle_scan_band(&win.rect);
-                        if let Some((pw, ph)) = last_full_size {
-                            if pw.abs_diff(full_band.width) > 40 || ph.abs_diff(full_band.height) > 40 {
-                                sub_tracker.reset();
-                                prev_luma = None;
-                                probe_luma = None;
+                        let hwnd_changed = win.hwnd != 0 && last_win_hwnd.is_some_and(|p| p != win.hwnd);
+                        let size_changed = last_full_size.is_some_and(|(pw, ph)| {
+                            pw.abs_diff(full_band.width) > 40 || ph.abs_diff(full_band.height) > 40
+                        });
+                        if hwnd_changed || size_changed {
+                            sub_tracker.reset();
+                            prev_luma = None;
+                            probe_luma = None;
+                            if hwnd_changed {
+                                dedup.lock().clear();
+                                translator.clear_history();
                             }
+                        }
+                        if win.hwnd != 0 {
+                            last_win_hwnd = Some(win.hwnd);
                         }
                         last_full_size = Some((full_band.width, full_band.height));
                         if sub_tracker.should_probe_full_band() {
