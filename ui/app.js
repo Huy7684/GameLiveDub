@@ -79,6 +79,8 @@ const TEXT_FIELDS = [
   "ocr_engine",
   "stt_engine",
   "translator_engine",
+  "tts_engine",
+  "tts_tone_preset",
   "ai_model",
   "ai_api_key",
   "stt_api_key",
@@ -86,6 +88,14 @@ const TEXT_FIELDS = [
   "game_context",
   "glossary",
 ];
+
+function formatPitchLabel(val) {
+  const n = Number(val) || 0;
+  const sign = n > 0 ? "+" : "";
+  if (n <= -1.5) return `${n.toFixed(1)} st (Trầm / Nam)`;
+  if (n >= 1.5) return `+${n.toFixed(1)} st (Thanh / Nữ)`;
+  return `${sign}${n.toFixed(1)} st (Chuẩn)`;
+}
 
 function scheduleSave() {
   clearTimeout(saveTimer);
@@ -111,6 +121,9 @@ async function persistConfig() {
   currentConfig.audio_device_name = document.getElementById("audio_device_name").value || "";
 
   currentConfig.dubbing_enabled = document.getElementById("dubbing_enabled").checked;
+  currentConfig.tts_voice = document.getElementById("tts_voice").value || "";
+  currentConfig.tts_pitch_semitones = Number(document.getElementById("tts_pitch_semitones").value) || 0;
+  currentConfig.tts_auto_emotion = document.getElementById("tts_auto_emotion").checked;
   currentConfig.tts_volume = Number(document.getElementById("tts_volume").value);
   currentConfig.tts_speed = Number(document.getElementById("tts_speed").value);
   currentConfig.interrupt_previous_tts = document.getElementById("interrupt_previous_tts").checked;
@@ -218,6 +231,35 @@ function applyLockStatus(locked) {
   document.getElementById("lock-label").textContent = locked ? "Overlay: Khóa" : "Overlay: Mở";
 }
 
+async function refreshTtsVoices(selectedId) {
+  const sel = document.getElementById("tts_voice");
+  let voices = [];
+  try {
+    voices = await invoke("list_tts_voices");
+  } catch (_) {}
+
+  sel.innerHTML = "";
+  const autoOpt = document.createElement("option");
+  autoOpt.value = "";
+  autoOpt.textContent = "Tự động chọn theo ngôn ngữ dịch";
+  sel.appendChild(autoOpt);
+
+  for (const v of voices) {
+    const opt = document.createElement("option");
+    opt.value = v.id;
+    opt.textContent = `${v.display_name} (${v.language} • ${v.gender})`;
+    sel.appendChild(opt);
+  }
+  const wanted = (selectedId || "").trim();
+  if (wanted && !voices.some((v) => v.id === wanted)) {
+    const savedOpt = document.createElement("option");
+    savedOpt.value = wanted;
+    savedOpt.textContent = `${wanted} (Đã lưu)`;
+    sel.appendChild(savedOpt);
+  }
+  sel.value = wanted;
+}
+
 async function init() {
   moveIndicator(document.querySelector(".tab-btn.active"));
 
@@ -236,6 +278,9 @@ async function init() {
   document.getElementById("echo_gate_enabled").checked = currentConfig.echo_gate_enabled;
 
   document.getElementById("dubbing_enabled").checked = currentConfig.dubbing_enabled;
+  document.getElementById("tts_pitch_semitones").value = currentConfig.tts_pitch_semitones ?? 0;
+  document.getElementById("pitch-val").textContent = formatPitchLabel(currentConfig.tts_pitch_semitones ?? 0);
+  document.getElementById("tts_auto_emotion").checked = currentConfig.tts_auto_emotion ?? true;
   document.getElementById("tts_volume").value = currentConfig.tts_volume;
   document.getElementById("vol-val").textContent = currentConfig.tts_volume;
   document.getElementById("tts_speed").value = currentConfig.tts_speed;
@@ -251,6 +296,7 @@ async function init() {
   await refreshGameWindows(currentConfig.target_process);
   updateRegionBadge(currentConfig.ocr_region);
   await refreshAudioDevices(currentConfig.audio_device_name);
+  await refreshTtsVoices(currentConfig.tts_voice);
 
   const [running, muted, locked] = await invoke("get_status");
   applyRunStatus(running);
@@ -261,6 +307,7 @@ async function init() {
     el.addEventListener("input", () => {
       if (el.id === "tts_volume") document.getElementById("vol-val").textContent = el.value;
       if (el.id === "tts_speed") document.getElementById("speed-val").textContent = Number(el.value).toFixed(2);
+      if (el.id === "tts_pitch_semitones") document.getElementById("pitch-val").textContent = formatPitchLabel(el.value);
       scheduleSave();
     });
     el.addEventListener("change", scheduleSave);
@@ -321,6 +368,9 @@ document.getElementById("btn-preview-ov").addEventListener("click", async () => 
 });
 document.getElementById("btn-refresh-audio").addEventListener("click", () => {
   refreshAudioDevices(currentConfig?.audio_device_name || "");
+});
+document.getElementById("btn-refresh-voices").addEventListener("click", () => {
+  refreshTtsVoices(currentConfig?.tts_voice || "");
 });
 document.getElementById("btn-clear-log").addEventListener("click", () => {
   const feed = document.getElementById("history-feed");

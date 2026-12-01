@@ -296,6 +296,11 @@ fn open_releases_page() {
 }
 
 #[tauri::command]
+fn list_tts_voices() -> Vec<tts::TtsVoiceInfo> {
+    tts::list_installed_windows_voices()
+}
+
+#[tauri::command]
 async fn test_voice_and_overlay(app: AppHandle, state: State<'_, AppState>) -> Result<(), String> {
     let cfg = state.pipeline.cfg.read().clone();
     if cfg.overlay.enabled {
@@ -304,19 +309,42 @@ async fn test_voice_and_overlay(app: AppHandle, state: State<'_, AppState>) -> R
             let _ = ov.show();
         }
     }
-    let sample = if cfg.target_lang == "en" {
-        "Hello! GameLiveDub is ready for live game translation and dubbing."
+    let (orig, sample) = if cfg.target_lang == "en" {
+        if cfg.tts_tone_preset == "horror" {
+            (
+                "Wait... did you hear footsteps in the dark hall?",
+                "Wait... did you hear footsteps in the dark hall?",
+            )
+        } else {
+            (
+                "Watch out! They are coming!",
+                "Hello! GameLiveDub is ready for dynamic live dubbing!",
+            )
+        }
+    } else if cfg.tts_tone_preset == "horror" {
+        (
+            "Wait... did you hear something behind us?",
+            "Chờ đã... có tiếng bước chân ở ngay phía sau chúng ta!",
+        )
     } else {
-        "Xin chào! GameLiveDub đã sẵn sàng dịch và lồng tiếng trực tiếp cho game của bạn."
+        (
+            "Watch out! GameLiveDub is ready!",
+            "Chú ý! GameLiveDub đã sẵn sàng lồng tiếng theo đúng cảm xúc cảnh game!",
+        )
     };
+    let mood = state
+        .pipeline
+        .tts
+        .speak_with_context(&state.pipeline.client, orig, sample, 0.02, &cfg)
+        .await?;
     let event = SubtitleEvent {
-        source_tag: "TEST".into(),
-        original_text: "GameLiveDub voice & overlay check.".into(),
+        source_tag: format!("TEST • {mood}"),
+        original_text: orig.into(),
         translated_text: sample.into(),
         latency_ms: 0,
     };
     let _ = app.emit("subtitle", event);
-    state.pipeline.tts.speak(&state.pipeline.client, sample, &cfg).await
+    Ok(())
 }
 
 fn register_shortcut(app: &AppHandle, key_str: &str, action: impl Fn(&AppHandle) + Send + Sync + 'static) {
@@ -422,6 +450,7 @@ pub fn run() {
             get_config,
             save_config,
             list_audio_devices,
+            list_tts_voices,
             get_status,
             toggle_running,
             toggle_mute,

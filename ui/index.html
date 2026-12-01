@@ -290,6 +290,53 @@
             <label class="ios-switch"><input type="checkbox" id="dubbing_enabled" /><span class="slider"></span></label>
           </div>
           <div class="setting-row">
+            <div class="setting-info">
+              <div class="setting-name">Bộ tạo giọng đọc (TTS)</div>
+              <div class="setting-desc">Google + Biến điệu chạy sẵn mọi máy; Windows Offline cần gói giọng hệ thống</div>
+            </div>
+            <select id="tts_engine" class="setting-control">
+              <option value="google_tts">Google TTS + Biến điệu Tone (Miễn phí)</option>
+              <option value="windows_offline">Windows Speech Offline (SSML)</option>
+            </select>
+          </div>
+          <div class="setting-row">
+            <div class="setting-info">
+              <div class="setting-name">Giọng đọc Windows (nếu chọn Offline)</div>
+              <div class="setting-desc">Tự fallback về Google TTS nếu Windows chưa cài ngôn ngữ đích</div>
+            </div>
+            <div class="inline-control">
+              <select id="tts_voice"></select>
+              <button id="btn-refresh-voices" class="clear-btn spring-btn" type="button">Làm mới</button>
+            </div>
+          </div>
+          <div class="setting-row">
+            <div class="setting-info">
+              <div class="setting-name">Tone &amp; không khí Game</div>
+              <div class="setting-desc">Đổi sắc thái giọng theo thể loại game (kinh dị trầm chậm, hành động dứt khoát)</div>
+            </div>
+            <select id="tts_tone_preset" class="setting-control">
+              <option value="auto">Tự động theo hoàn cảnh</option>
+              <option value="horror">Kinh dị / U ám (Trầm, chậm)</option>
+              <option value="action">Hành động / Kịch tính (Nhanh, gắt)</option>
+              <option value="calm">Kể chuyện / Êm dịu (Ấm áp)</option>
+              <option value="neutral">Chuẩn (Giữ nguyên giọng gốc)</option>
+            </select>
+          </div>
+          <div class="setting-row">
+            <div class="setting-info">
+              <div class="setting-name">Cao độ giọng nền (<span id="pitch-val">0.0 st (Chuẩn)</span>)</div>
+              <div class="setting-desc">Kéo sang trái để giọng trầm hơn (Nam/U ám), sang phải để thanh hơn (Nữ/Trẻ)</div>
+            </div>
+            <input type="range" id="tts_pitch_semitones" min="-5.0" max="5.0" step="0.5" class="setting-control" />
+          </div>
+          <div class="setting-row">
+            <div class="setting-info">
+              <div class="setting-name">Tự đổi cảm xúc theo dấu câu &amp; âm lượng game</div>
+              <div class="setting-desc">Câu ... hạ giọng thì thầm; ! đọc hốt hoảng hơn; ? lên nhẹ cuối câu</div>
+            </div>
+            <label class="ios-switch"><input type="checkbox" id="tts_auto_emotion" /><span class="slider"></span></label>
+          </div>
+          <div class="setting-row">
             <div class="setting-info"><div class="setting-name">Âm lượng (<span id="vol-val">90</span>%)</div></div>
             <input type="range" id="tts_volume" min="0" max="100" class="setting-control" />
           </div>

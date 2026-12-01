@@ -31,6 +31,7 @@ pub struct PipelineManager {
     stop_flag: Arc<AtomicBool>,
     ocr_reset: Arc<AtomicBool>,
     dedup: Arc<Mutex<RecentTextDeduplicator>>,
+    recent_game_rms: Arc<Mutex<f32>>,
 }
 
 impl PipelineManager {
@@ -49,6 +50,7 @@ impl PipelineManager {
             stop_flag: Arc::new(AtomicBool::new(true)),
             ocr_reset: Arc::new(AtomicBool::new(false)),
             dedup: Arc::new(Mutex::new(RecentTextDeduplicator::new(0.85, 12.0, 14))),
+            recent_game_rms: Arc::new(Mutex::new(0.0)),
         }
     }
 
@@ -101,6 +103,7 @@ impl PipelineManager {
         let dedup = self.dedup.clone();
         let translator = self.translator.clone();
         let tts = self.tts.clone();
+        let recent_rms = self.recent_game_rms.clone();
 
         tauri::async_runtime::spawn(async move {
             let mut prev_luma: Option<Vec<u8>> = None;
@@ -152,6 +155,7 @@ impl PipelineManager {
                                 let t0 = Instant::now();
                                 match ocr::run_ocr(&client, rgba, w, h, &cfg).await {
                                     Ok(raw_text) if !raw_text.trim().is_empty() => {
+                                        let game_rms = *recent_rms.lock();
                                         process_extracted_text(
                                             &app,
                                             &client,
@@ -161,6 +165,7 @@ impl PipelineManager {
                                             &cfg,
                                             raw_text,
                                             "OCR",
+                                            game_rms,
                                             t0,
                                         )
                                         .await;
@@ -192,6 +197,9 @@ impl PipelineManager {
         let stop_flag = self.stop_flag.clone();
         let cfg_lock = self.cfg.clone();
         let tts_echo = self.tts.clone();
+        let tts_lvl_gate = self.tts.clone();
+        let rms_lvl = self.recent_game_rms.clone();
+        let recent_rms = self.recent_game_rms.clone();
         let app_lvl = app.clone();
         let app_err = app.clone();
 
@@ -201,6 +209,10 @@ impl PipelineManager {
             chunk_tx,
             move || tts_echo.is_speaking_or_cooldown(),
             move |rms| {
+                if !tts_lvl_gate.is_speaking_or_cooldown() {
+                    let mut guard = rms_lvl.lock();
+                    *guard = *guard * 0.70 + rms * 0.30;
+                }
                 let _ = app_lvl.emit("audio-level", rms);
             },
             move |err| {
@@ -222,6 +234,7 @@ impl PipelineManager {
                 let cfg = cfg_lock.read().clone();
                 match stt::transcribe(&client, &samples, &cfg).await {
                     Ok(raw_text) if !raw_text.trim().is_empty() => {
+                        let game_rms = *recent_rms.lock();
                         process_extracted_text(
                             &app,
                             &client,
@@ -231,6 +244,7 @@ impl PipelineManager {
                             &cfg,
                             raw_text,
                             "AUDIO",
+                            game_rms,
                             t0,
                         )
                         .await;
@@ -255,6 +269,7 @@ async fn process_extracted_text(
     cfg: &AppConfig,
     raw_text: String,
     tag: &str,
+    game_rms: f32,
     started: Instant,
 ) {
     let cleaned = normalize_text(&raw_text);
@@ -264,9 +279,15 @@ async fn process_extracted_text(
 
     match translator.translate(client, &cleaned, cfg).await {
         Ok(translated) if !translated.trim().is_empty() => {
+            let plan = crate::tts::analyze_scene_prosody(&cleaned, &translated, game_rms, cfg);
+            let source_tag = if cfg.dubbing_enabled && cfg.tts_tone_preset != "neutral" {
+                format!("{tag} • {}", plan.mood_label)
+            } else {
+                tag.to_string()
+            };
             let event = SubtitleEvent {
-                source_tag: tag.to_string(),
-                original_text: cleaned,
+                source_tag,
+                original_text: cleaned.clone(),
                 translated_text: translated.clone(),
                 latency_ms: started.elapsed().as_millis() as u64,
             };
@@ -278,7 +299,10 @@ async fn process_extracted_text(
                 }
             }
 
-            if let Err(err) = tts.speak(client, &translated, cfg).await {
+            if let Err(err) = tts
+                .speak_with_context(client, &cleaned, &translated, game_rms, cfg)
+                .await
+            {
                 let _ = app.emit("pipeline-error", format!("TTS error: {err}"));
             }
         }

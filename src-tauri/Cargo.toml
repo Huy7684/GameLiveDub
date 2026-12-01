@@ -33,6 +33,7 @@ windows = { version = "0.58", features = [
     "Foundation_Collections",
     "Graphics_Imaging",
     "Media_Ocr",
+    "Media_SpeechSynthesis",
     "Globalization",
     "Storage_Streams",
     "Win32_Foundation",

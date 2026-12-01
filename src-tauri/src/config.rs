@@ -92,9 +92,13 @@ pub struct AppConfig {
 
     // Live Dubbing (TTS)
     pub dubbing_enabled: bool,
-    pub tts_engine: String, // "google_tts"
-    pub tts_volume: u8,     // 0..100
-    pub tts_speed: f32,     // 0.8..1.6
+    pub tts_engine: String,       // "google_tts" | "windows_offline"
+    pub tts_voice: String,        // optional Windows voice display/id
+    pub tts_tone_preset: String,  // "auto" | "horror" | "action" | "calm" | "neutral"
+    pub tts_pitch_semitones: f32, // -5.0..+5.0 base pitch shift
+    pub tts_auto_emotion: bool,   // adapt rate/pitch/vol to punctuation & game RMS
+    pub tts_volume: u8,           // 0..100
+    pub tts_speed: f32,           // 0.8..1.6
     pub interrupt_previous_tts: bool,
 
     // Overlay
@@ -130,6 +134,10 @@ impl Default for AppConfig {
             glossary: String::new(),
             dubbing_enabled: true,
             tts_engine: "google_tts".into(),
+            tts_voice: String::new(),
+            tts_tone_preset: "auto".into(),
+            tts_pitch_semitones: 0.0,
+            tts_auto_emotion: true,
             tts_volume: 90,
             tts_speed: 1.15,
             interrupt_previous_tts: true,
