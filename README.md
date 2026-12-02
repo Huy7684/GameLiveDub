@@ -2,6 +2,8 @@
 
 **GameLiveDub** là ứng dụng Windows mã nguồn mở (MIT) viết bằng **Rust + Tauri v2 (Edge WebView2)**, hỗ trợ **dịch phụ đề trực tiếp trên màn hình (PP-OCRv5 AI offline / Windows OCR / Vision)** và **nghe & lồng tiếng giọng nói trong game (WASAPI Loopback + TTS)**.
 
+> **Yêu cầu cấu hình:** Vì bộ nhận chữ **PP-OCRv5 AI** mặc định chạy trực tiếp bằng CPU song song với game, máy cần **CPU hơi khỏe / đa nhân ổn trở lên** để vừa chơi game nặng vừa nhận chữ nhanh và ít độ trễ. Nếu máy CPU yếu bị chậm hoặc giật khi gánh game, bạn nên bấm **`F10` (Khoanh vùng)** giữ đúng dải sub nhỏ dưới đáy, hoặc đổi sang **Windows OCR** trong cài đặt app.
+
 ---
 
 ## Tính năng chính
@@ -55,7 +57,7 @@ Nếu Windows hiện thông báo *"Smart App Control blocked an app that may be 
 ## Lưu ý khi dùng với game (GTA 5, game 3D Fullscreen)
 
 - **Nếu Overlay không hiện đè lên game:** Vào phần cài đặt đồ họa (*Graphics / Display*) trong game, chuyển **Screen Type** từ *Fullscreen* sang **Windowed Borderless** (*Không viền*). Ở chế độ *Exclusive Fullscreen*, Windows không thể vẽ cửa sổ overlay đè lên trên game.
-- **Nếu nhận chữ nặng trên CPU yếu:** Trong app có thể đổi mục **Công nghệ OCR** từ `PP-OCRv5 AI` sang `Windows OCR`, hoặc dùng `F10` để khoanh cố định vùng phụ đề hẹp ở cạnh dưới màn hình.
+- **Nếu chơi game nặng trên CPU yếu:** Vì `PP-OCRv5 AI` chạy bằng CPU song song với game, hãy bấm `F10` để khoanh cố định vùng phụ đề hẹp ở cạnh dưới màn hình (giảm diện tích quét nhiều lần), hoặc đổi **Công nghệ OCR** sang `Windows OCR` để giảm tải CPU.
 
 ---
 
