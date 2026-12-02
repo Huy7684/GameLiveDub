@@ -97,13 +97,13 @@ jobs:
         with:
           workspaces: src-tauri
 
-      - name: Cache PP-OCRv6 Small ONNX models
+      - name: Cache PP-OCRv6 ONNX models (Small + Tiny)
         uses: actions/cache@v4
         with:
           path: src-tauri/models
-          key: ppocrv6-small-onnx-v1
+          key: ppocrv6-suite-onnx-v1
 
-      - name: Download PP-OCRv6 Small ONNX models (for embedded offline neural OCR)
+      - name: Download PP-OCRv6 ONNX models (Small default + Tiny fast)
         shell: pwsh
         run: |
           New-Item -ItemType Directory -Force src-tauri/models | Out-Null
@@ -111,7 +111,11 @@ jobs:
             @{ repo = "PaddlePaddle/PP-OCRv6_small_det_onnx"; src = "inference.onnx"; dst = "ppocrv6_small_det.onnx" },
             @{ repo = "PaddlePaddle/PP-OCRv6_small_det_onnx"; src = "inference.yml"; dst = "ppocrv6_small_det.yml" },
             @{ repo = "PaddlePaddle/PP-OCRv6_small_rec_onnx"; src = "inference.onnx"; dst = "ppocrv6_small_rec.onnx" },
-            @{ repo = "PaddlePaddle/PP-OCRv6_small_rec_onnx"; src = "inference.yml"; dst = "ppocrv6_small_rec.yml" }
+            @{ repo = "PaddlePaddle/PP-OCRv6_small_rec_onnx"; src = "inference.yml"; dst = "ppocrv6_small_rec.yml" },
+            @{ repo = "PaddlePaddle/PP-OCRv6_tiny_det_onnx"; src = "inference.onnx"; dst = "ppocrv6_tiny_det.onnx" },
+            @{ repo = "PaddlePaddle/PP-OCRv6_tiny_det_onnx"; src = "inference.yml"; dst = "ppocrv6_tiny_det.yml" },
+            @{ repo = "PaddlePaddle/PP-OCRv6_tiny_rec_onnx"; src = "inference.onnx"; dst = "ppocrv6_tiny_rec.onnx" },
+            @{ repo = "PaddlePaddle/PP-OCRv6_tiny_rec_onnx"; src = "inference.yml"; dst = "ppocrv6_tiny_rec.yml" }
           )
           foreach ($f in $files) {
             $outPath = "src-tauri/models/$($f.dst)"
