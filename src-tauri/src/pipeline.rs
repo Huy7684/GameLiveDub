@@ -2,7 +2,9 @@ use crate::audio;
 use crate::config::{AppConfig, OcrRegion};
 use crate::ocr;
 use crate::stt;
-use crate::text_filter::{normalize_text, text_similarity, RecentTextDeduplicator};
+use crate::text_filter::{
+    normalize_text, text_similarity, word_overlap_similarity, RecentTextDeduplicator,
+};
 use crate::translator::TranslatorEngine;
 use crate::tts::TtsEngine;
 use parking_lot::{Mutex, RwLock};
@@ -674,7 +676,8 @@ async fn translate_and_emit(
                     let mut last = guard.last_spoken.lock();
                     let is_repeat = last.as_ref().is_some_and(|(prev_src, prev_at)| {
                         prev_at.elapsed() < Duration::from_secs(6)
-                            && text_similarity(&delta_text, prev_src) >= 0.72
+                            && (text_similarity(&delta_text, prev_src) >= 0.72
+                                || word_overlap_similarity(&delta_text, prev_src) >= 0.75)
                     });
                     if is_repeat {
                         false

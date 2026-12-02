@@ -513,6 +513,9 @@ function applyMuteStatus(muted) {
 }
 
 function applyLockStatus(locked) {
+  if (currentConfig?.overlay) {
+    currentConfig.overlay.locked = locked;
+  }
   const btn = document.getElementById("btn-lock");
   document.getElementById("lock-label").textContent = locked ? "Đã khóa" : "Overlay";
   btn.classList.toggle("active-blue", locked);

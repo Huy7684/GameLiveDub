@@ -89,6 +89,43 @@ pub fn text_similarity(a: &str, b: &str) -> f32 {
     1.0 - dist / (m.max(n) as f32)
 }
 
+/// Order-insensitive word-overlap ratio so split OCR boxes reordered on the same line
+/// are still caught as duplicates.
+pub fn word_overlap_similarity(a: &str, b: &str) -> f32 {
+    let words_of = |s: &str| -> Vec<String> {
+        s.split_whitespace()
+            .map(|w| {
+                w.trim_matches(|c: char| !c.is_alphanumeric())
+                    .to_ascii_lowercase()
+            })
+            .filter(|w| !w.is_empty())
+            .collect()
+    };
+    let wa = words_of(a);
+    let wb = words_of(b);
+    if wa.is_empty() || wb.is_empty() {
+        return 0.0;
+    }
+    let mut matched = 0usize;
+    let mut used = vec![false; wb.len()];
+    for w in &wa {
+        if let Some(pos) = wb
+            .iter()
+            .enumerate()
+            .position(|(idx, bw)| !used[idx] && bw == w)
+        {
+            used[pos] = true;
+            matched += 1;
+        }
+    }
+    let union = wa.len() + wb.len() - matched;
+    if union == 0 {
+        0.0
+    } else {
+        matched as f32 / union as f32
+    }
+}
+
 /// If a multi-line dialogue log scrolled (meaning the end of `prev` matches the start of `curr`
 /// and `prev` had earlier words before the overlap), returns only the newly scrolled tail.
 /// When a single sentence simply grows longer in place (`curr` starts with `prev`), returns `None`
@@ -149,7 +186,11 @@ impl RecentTextDeduplicator {
                 // Never drop a sentence as "duplicate" if it grew noticeably longer than the previous frame
                 // (e.g. long subtitle finishing fade-in or typewriter reveal).
                 let grew_longer = cleaned_chars > prev.chars().count() + 3;
-                if !grew_longer && text_similarity(&cleaned, prev) >= self.threshold {
+                if !grew_longer
+                    && (text_similarity(&cleaned, prev) >= self.threshold
+                        || (cleaned.split_whitespace().count() >= 3
+                            && word_overlap_similarity(&cleaned, prev) >= 0.78))
+                {
                     return None;
                 }
             }
@@ -226,5 +267,16 @@ mod tests {
             fix_ocr_english_glitches("l'm sure lt's fine, | know. Lt's go."),
             "I'm sure it's fine, I know. It's go."
         );
+    }
+
+    #[test]
+    fn dedup_suppresses_reordered_ocr_box_spam() {
+        let mut d = RecentTextDeduplicator::new(0.85, 12.0, 14);
+        assert_eq!(
+            d.accept_or_extract_delta("To consume medicinal plants.").as_deref(),
+            Some("To consume medicinal plants.")
+        );
+        assert!(d.accept_or_extract_delta("To consume plants medicinal").is_none());
+        assert!(d.accept_or_extract_delta("plants. To consume medicinal").is_none());
     }
 }

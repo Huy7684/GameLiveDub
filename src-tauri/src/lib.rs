@@ -83,9 +83,10 @@ fn save_config(app: AppHandle, state: State<'_, AppState>, mut cfg: AppConfig) -
         if cfg.game_profiles.is_empty() {
             cfg.game_profiles = existing.game_profiles.clone();
         }
-        // Preserve live dragged overlay coordinates instead of letting stale UI state snap it back
+        // Preserve live dragged overlay coordinates and lock state instead of letting stale UI state snap it back
         cfg.overlay.x = existing.overlay.x;
         cfg.overlay.y = existing.overlay.y;
+        cfg.overlay.locked = existing.overlay.locked;
     }
     cfg.save_active_profile();
     *state.pipeline.cfg.write() = cfg.clone();
@@ -141,6 +142,11 @@ fn do_toggle_overlay_lock(app: &AppHandle, pipeline: &PipelineManager) -> bool {
     cfg.overlay.locked = !cfg.overlay.locked;
     *pipeline.cfg.write() = cfg.clone();
     sync_overlay_window(app, &cfg, false);
+    if cfg.overlay.locked {
+        if let Some(ov) = app.get_webview_window("overlay") {
+            let _ = ov.hide();
+        }
+    }
     let _ = app.emit("overlay-lock-status", cfg.overlay.locked);
     cfg.overlay.locked
 }

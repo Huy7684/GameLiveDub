@@ -261,6 +261,38 @@ pub fn mask_excluded_rects(
     }
 }
 
+/// Groups boxes that belong to the same visual text row (overlapping vertical centers)
+/// and sorts rows top-to-bottom, with boxes inside each row sorted strictly left-to-right.
+/// Prevents sub-pixel Y jitter from scrambling multi-box subtitles like "To consume plants medicinal".
+fn sort_ocr_lines_reading_order<'a>(lines: &mut Vec<&'a OcrLineBox>) {
+    if lines.len() <= 1 {
+        return;
+    }
+    lines.sort_by(|a, b| a.y.total_cmp(&b.y));
+    let mut rows: Vec<(f32, f32, Vec<&'a OcrLineBox>)> = Vec::new();
+    for &line in lines.iter() {
+        let cy = line.y + line.height * 0.5;
+        let tol = (line.height * 0.58).max(8.0);
+        if let Some((row_cy, row_h, row_items)) = rows
+            .iter_mut()
+            .find(|(rcy, rh, _)| (cy - *rcy).abs() <= tol.max(*rh * 0.58))
+        {
+            let n = row_items.len() as f32;
+            *row_cy = (*row_cy * n + cy) / (n + 1.0);
+            *row_h = (*row_h).max(line.height);
+            row_items.push(line);
+        } else {
+            rows.push((cy, line.height, vec![line]));
+        }
+    }
+    rows.sort_by(|a, b| a.0.total_cmp(&b.0));
+    lines.clear();
+    for (_, _, mut row_items) in rows {
+        row_items.sort_by(|a, b| a.x.total_cmp(&b.x));
+        lines.extend(row_items);
+    }
+}
+
 pub fn select_subtitle_lines<'a>(
     lines: &'a [OcrLineBox],
     scan_region: &OcrRegion,
@@ -341,12 +373,13 @@ pub fn select_subtitle_lines_multi<'a>(
     }
 
     if !spatial_filter || candidates.is_empty() || img_w < 720.0 {
+        sort_ocr_lines_reading_order(&mut candidates);
         return candidates;
     }
 
     // Group nearby lines vertically into subtitle blocks and keep the highest-scoring dialogue block
     let mut sorted = candidates;
-    sorted.sort_by(|a, b| a.y.total_cmp(&b.y));
+    sort_ocr_lines_reading_order(&mut sorted);
 
     let max_line_gap = (img_h * 0.065).clamp(48.0, 96.0);
     let mut clusters: Vec<Vec<&'a OcrLineBox>> = Vec::new();
@@ -474,6 +507,7 @@ pub fn select_subtitle_lines_multi<'a>(
         }
     }
 
+    sort_ocr_lines_reading_order(&mut best);
     best
 }
 
@@ -1132,16 +1166,18 @@ pub fn windows_ocr_rgba(
             let mut candidates: Vec<String> = Vec::with_capacity(3);
             candidates.push(pass1_text.clone());
 
-            if let Ok(mut pass2_lines) = windows_ocr_lines(strip, uw, uh, source_lang.clone()) {
-                pass2_lines.sort_by(|a, b| a.y.total_cmp(&b.y));
-                let t = join_ocr_lines(pass2_lines.iter());
+            if let Ok(pass2_lines) = windows_ocr_lines(strip, uw, uh, source_lang.clone()) {
+                let mut ordered: Vec<&OcrLineBox> = pass2_lines.iter().collect();
+                sort_ocr_lines_reading_order(&mut ordered);
+                let t = join_ocr_lines(ordered);
                 if !t.is_empty() {
                     candidates.push(t);
                 }
             }
-            if let Ok(mut iso_lines) = windows_ocr_lines(isolated, uw, uh, source_lang) {
-                iso_lines.sort_by(|a, b| a.y.total_cmp(&b.y));
-                let t = join_ocr_lines(iso_lines.iter());
+            if let Ok(iso_lines) = windows_ocr_lines(isolated, uw, uh, source_lang) {
+                let mut ordered: Vec<&OcrLineBox> = iso_lines.iter().collect();
+                sort_ocr_lines_reading_order(&mut ordered);
+                let t = join_ocr_lines(ordered);
                 if !t.is_empty() {
                     candidates.push(t);
                 }
@@ -1716,5 +1752,41 @@ mod tests {
             height: 22.0,
         }];
         assert!(select_subtitle_lines(&del_only, &scan, true, None).is_empty());
+    }
+
+    #[test]
+    fn reading_order_sorts_same_row_boxes_left_to_right_despite_subpixel_y_jitter() {
+        let scan = OcrRegion {
+            left: 192,
+            top: 54,
+            width: 1536,
+            height: 1015,
+        };
+        let split_row = vec![
+            OcrLineBox {
+                text: "plants.".into(),
+                x: 820.0,
+                y: 949.6,
+                width: 110.0,
+                height: 24.0,
+            },
+            OcrLineBox {
+                text: "To consume".into(),
+                x: 510.0,
+                y: 950.4,
+                width: 165.0,
+                height: 24.0,
+            },
+            OcrLineBox {
+                text: "medicinal".into(),
+                x: 685.0,
+                y: 951.2,
+                width: 125.0,
+                height: 24.0,
+            },
+        ];
+        let kept = select_subtitle_lines(&split_row, &scan, true, None);
+        let joined = join_ocr_lines(kept);
+        assert_eq!(joined, "To consume medicinal plants.");
     }
 }
