@@ -18,25 +18,6 @@ use tokio::sync::mpsc;
 const LOCK_STREAK_REQUIRED: u32 = 5;
 const TRACKER_HISTORY_WINDOW: usize = 7;
 
-fn set_process_high_priority(high: bool) {
-    #[cfg(windows)]
-    {
-        use windows::Win32::System::Threading::{
-            GetCurrentProcess, SetPriorityClass, HIGH_PRIORITY_CLASS, NORMAL_PRIORITY_CLASS,
-        };
-        unsafe {
-            let class = if high {
-                HIGH_PRIORITY_CLASS
-            } else {
-                NORMAL_PRIORITY_CLASS
-            };
-            let _ = SetPriorityClass(GetCurrentProcess(), class);
-        }
-    }
-    #[cfg(not(windows))]
-    let _ = high;
-}
-
 struct WindowScanState {
     tracker: AutoSubtitleTracker,
     prev_luma: Option<Vec<u8>>,
@@ -283,7 +264,6 @@ impl PipelineManager {
         if self.running.swap(true, Ordering::SeqCst) {
             return true;
         }
-        set_process_high_priority(true);
         self.stop_flag.store(false, Ordering::SeqCst);
         self.ocr_reset.store(true, Ordering::Relaxed);
         self.dedup.lock().clear();
@@ -371,7 +351,6 @@ impl PipelineManager {
         if !self.running.swap(false, Ordering::SeqCst) {
             return false;
         }
-        set_process_high_priority(false);
         self.stop_flag.store(true, Ordering::SeqCst);
         self.tts.stop_current();
         let _ = app.emit("audio-level", 0.0f32);

@@ -12,7 +12,7 @@
 
 - **PP-OCR AI nhúng sẵn offline (mặc định — `PP-OCRv6 Tiny Det` + `PP-OCRv5 Rec`):** Dò khung siêu nhẹ bằng `v6 Tiny` kết hợp đọc chữ chuyên sâu bằng `v5` theo từng nhóm ngôn ngữ (Anh, Nhật, Trung, Hàn, Latin), vừa nhanh hơn gấp ~3 lần vừa chuẩn phụ đề; có thêm tùy chọn **Windows OCR** (`Windows.Media.Ocr`), **Gemini Vision**, **OpenAI Vision**.
 - **Tự nhận diện & khóa vùng phụ đề theo từng game:** Tự học vùng phụ đề sau 5 câu cùng vị trí (chịu được 1 dòng lạ xen kẽ), tự lọc HUD/logo/biển số góc màn hình, giữ khóa vùng riêng theo từng cửa sổ game khi Alt+Tab, kèm nút **Dò lại Sub** / **Reset mặc định**.
-- **Chụp màn hình GDI cắt vùng trực tiếp & chạy AI tối đa sức mạnh:** Chụp đúng vùng cần quét, biên dịch `opt-level = 3`, dùng toàn bộ luồng CPU và nâng ưu tiên tiến trình (`HIGH_PRIORITY_CLASS`) khi dịch.
+- **Chụp màn hình GDI cắt vùng trực tiếp & chạy AI tối đa sức mạnh:** Chụp đúng vùng cần quét, biên dịch `opt-level = 3`, tận dụng toàn bộ luồng CPU ở mức ưu tiên bình thường.
 - **Dịch & Lồng tiếng miễn phí 100% (`Google Translate` + `Google TTS` qua `rodio`):**
   - Tốc độ mặc định **`1.70x`** (thanh kéo `0.80x` – `2.20x`).
   - Xử lý giọng **WSOLA (26ms)** giữ nguyên cao độ tự nhiên, hạ nhẹ tone ấm (`0.94x`) + cân bằng độ rõ phụ âm (`3.6 kHz`) để nghe nhanh vẫn rõ ràng dễ chịu, cắt khoảng lặng đầu/cuối và giới hạn hàng đợi tránh trễ nhịp game.
