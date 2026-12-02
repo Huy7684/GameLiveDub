@@ -295,7 +295,16 @@ html, body {
   overflow: hidden;
   text-overflow: ellipsis;
 }
-.chevron { color: var(--txt-3); flex-shrink: 0; }
+.chevron {
+  color: var(--txt-3);
+  flex-shrink: 0;
+  transition: transform 0.2s var(--ease-apple), color 0.15s ease;
+}
+
+.app-picker-btn.open .chevron {
+  transform: rotate(180deg);
+  color: var(--txt-1);
+}
 
 /* Apple Frosted Popover Menu */
 .app-menu {
@@ -304,12 +313,26 @@ html, body {
   left: 0;
   right: 0;
   border-radius: 14px;
-  background: rgba(32, 32, 36, 0.92);
+  background: rgba(32, 32, 36, 0.94);
   backdrop-filter: blur(40px) saturate(180%);
+  -webkit-backdrop-filter: blur(40px) saturate(180%);
   border: 1px solid rgba(255, 255, 255, 0.16);
   box-shadow: 0 20px 48px rgba(0, 0, 0, 0.56);
   padding: 6px;
   z-index: 100;
+  transform-origin: top center;
+  opacity: 0;
+  transform: scale(0.96) translateY(-6px);
+  pointer-events: none;
+  transition:
+    opacity 0.16s cubic-bezier(0.22, 1, 0.36, 1),
+    transform 0.2s cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+.app-menu.is-open {
+  opacity: 1;
+  transform: scale(1) translateY(0);
+  pointer-events: auto;
 }
 
 .app-menu-header {
@@ -881,12 +904,32 @@ select.native-select-upgraded {
     inset 0 1px 0 rgba(255, 255, 255, 0.14),
     0 20px 48px rgba(0, 0, 0, 0.62);
   padding: 5px;
-  animation: select-pop 0.14s var(--ease-apple);
+  transform-origin: top center;
+  opacity: 0;
+  transform: scale(0.95) translateY(-6px);
+  pointer-events: none;
+  transition:
+    opacity 0.16s cubic-bezier(0.22, 1, 0.36, 1),
+    transform 0.2s cubic-bezier(0.22, 1, 0.36, 1);
 }
 
-@keyframes select-pop {
-  from { opacity: 0; transform: scale(0.97) translateY(-3px); }
-  to { opacity: 1; transform: scale(1) translateY(0); }
+.apple-select-portal[data-dir="up"] {
+  transform-origin: bottom center;
+  transform: scale(0.95) translateY(6px);
+}
+
+.apple-select-portal.is-open {
+  opacity: 1;
+  transform: scale(1) translateY(0);
+  pointer-events: auto;
+}
+
+.apple-select-portal.is-closing {
+  opacity: 0;
+  pointer-events: none;
+  transition:
+    opacity 0.13s ease-out,
+    transform 0.14s ease-out;
 }
 
 .apple-select-list {

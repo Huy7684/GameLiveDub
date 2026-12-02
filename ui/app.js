@@ -98,7 +98,32 @@ function updateRegionBadge(region) {
 // ---------------- Apple Popover App Picker ----------------
 const appMenu = document.getElementById("app-menu");
 const appMenuList = document.getElementById("app-menu-list");
+const appPickerBtn = document.getElementById("btn-app-picker");
 const appPickerLabel = document.getElementById("app-picker-label");
+let appMenuCloseTimer = null;
+
+function openAppMenu() {
+  clearTimeout(appMenuCloseTimer);
+  appMenu.hidden = false;
+  void appMenu.offsetWidth;
+  appPickerBtn.classList.add("open");
+  appMenu.classList.add("is-open");
+}
+
+function closeAppMenu(immediate = false) {
+  clearTimeout(appMenuCloseTimer);
+  appPickerBtn.classList.remove("open");
+  appMenu.classList.remove("is-open");
+  if (immediate) {
+    appMenu.hidden = true;
+  } else {
+    appMenuCloseTimer = setTimeout(() => {
+      if (!appMenu.classList.contains("is-open")) {
+        appMenu.hidden = true;
+      }
+    }, 180);
+  }
+}
 
 async function renderAppMenu(autoMatchSaved = false) {
   let windows = [];
@@ -172,7 +197,7 @@ async function renderAppMenu(autoMatchSaved = false) {
 }
 
 async function chooseTargetWindow(hwnd, exeName, displayTitle) {
-  appMenu.hidden = true;
+  closeAppMenu();
   selectedHwnd = hwnd;
   appPickerLabel.textContent = displayTitle || "Chọn cửa sổ game hoặc trình duyệt...";
   try {
@@ -198,13 +223,13 @@ async function chooseTargetWindow(hwnd, exeName, displayTitle) {
 
 document.getElementById("btn-app-picker").addEventListener("click", async (e) => {
   e.stopPropagation();
-  closeAppleSelectMenu();
-  const willOpen = appMenu.hidden;
+  closeAppleSelectMenu(true);
+  const willOpen = appMenu.hidden || !appMenu.classList.contains("is-open");
   if (willOpen) {
     await renderAppMenu(false);
-    appMenu.hidden = false;
+    openAppMenu();
   } else {
-    appMenu.hidden = true;
+    closeAppMenu();
   }
 });
 
@@ -215,7 +240,7 @@ document.getElementById("btn-refresh-windows").addEventListener("click", async (
 
 document.addEventListener("click", (e) => {
   if (!appMenu.hidden && !document.getElementById("app-popover-host").contains(e.target)) {
-    appMenu.hidden = true;
+    closeAppMenu();
   }
 });
 
@@ -299,16 +324,24 @@ const customSelectMap = new Map();
 let activeSelectPortal = null;
 let activeSelectSource = null;
 
-function closeAppleSelectMenu() {
-  if (activeSelectPortal) {
-    activeSelectPortal.remove();
-    activeSelectPortal = null;
-  }
+function closeAppleSelectMenu(immediate = false) {
   if (activeSelectSource) {
     const rec = customSelectMap.get(activeSelectSource);
     if (rec) rec.btn.classList.remove("open");
     activeSelectSource = null;
   }
+  if (!activeSelectPortal) return;
+  const closingPortal = activeSelectPortal;
+  activeSelectPortal = null;
+  if (immediate) {
+    closingPortal.remove();
+    return;
+  }
+  closingPortal.classList.remove("is-open");
+  closingPortal.classList.add("is-closing");
+  setTimeout(() => {
+    closingPortal.remove();
+  }, 150);
 }
 
 function syncCustomSelect(selectEl) {
@@ -326,12 +359,12 @@ function syncAllCustomSelects() {
 }
 
 function openAppleSelectMenu(selectEl, triggerBtn) {
-  if (appMenu) appMenu.hidden = true;
+  if (!appMenu.hidden) closeAppMenu(true);
   if (activeSelectSource === selectEl) {
     closeAppleSelectMenu();
     return;
   }
-  closeAppleSelectMenu();
+  closeAppleSelectMenu(true);
 
   const rect = triggerBtn.getBoundingClientRect();
   const portal = document.createElement("div");
@@ -384,10 +417,12 @@ function openAppleSelectMenu(selectEl, triggerBtn) {
   const spaceBelow = window.innerHeight - rect.bottom - 12;
   const spaceAbove = rect.top - 12;
   if (spaceBelow >= 170 || spaceBelow >= spaceAbove) {
+    portal.dataset.dir = "down";
     const maxH = Math.max(110, Math.min(252, Math.floor(spaceBelow - 12)));
     list.style.maxHeight = `${maxH}px`;
     portal.style.top = `${Math.round(rect.bottom + 6)}px`;
   } else {
+    portal.dataset.dir = "up";
     const maxH = Math.max(110, Math.min(252, Math.floor(spaceAbove - 12)));
     list.style.maxHeight = `${maxH}px`;
     const menuH = portal.offsetHeight;
@@ -401,6 +436,9 @@ function openAppleSelectMenu(selectEl, triggerBtn) {
   if (selectedItemEl) {
     selectedItemEl.scrollIntoView({ block: "nearest" });
   }
+
+  void portal.offsetWidth;
+  portal.classList.add("is-open");
 }
 
 function upgradeAppleSelects() {

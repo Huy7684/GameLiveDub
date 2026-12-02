@@ -169,10 +169,12 @@
       if (locked) {
         idleHint.style.display = "none";
         capsule.style.opacity = "0";
+        capsule.style.transform = "scale(0.96) translateY(4px)";
       } else {
         capsule.classList.add("idle");
         idleHint.style.display = "flex";
         capsule.style.opacity = "1";
+        capsule.style.transform = "scale(1) translateY(0)";
       }
     }
 
@@ -220,6 +222,7 @@
       transEl.style.display = "-webkit-box";
 
       capsule.style.opacity = "1";
+      capsule.style.transform = "scale(1) translateY(0)";
       capsule.classList.remove("pop");
       void capsule.offsetWidth;
       capsule.classList.add("pop");
