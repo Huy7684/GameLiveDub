@@ -102,6 +102,21 @@
       font-weight: 600;
       color: #ffffff;
     }
+    .capsule.cinema-clear:not(.idle) {
+      background: transparent !important;
+      backdrop-filter: none !important;
+      -webkit-backdrop-filter: none !important;
+      border-color: transparent !important;
+      box-shadow: none !important;
+    }
+    .capsule.cinema-clear:not(.idle) .trans {
+      text-shadow:
+        -1.5px -1.5px 0 rgba(0, 0, 0, 0.98),
+         1.5px -1.5px 0 rgba(0, 0, 0, 0.98),
+        -1.5px  1.5px 0 rgba(0, 0, 0, 0.98),
+         1.5px  1.5px 0 rgba(0, 0, 0, 0.98),
+         0      2px   10px rgba(0, 0, 0, 0.95);
+    }
     .orig {
       color: rgba(210, 218, 230, 0.76);
       font-size: 12.5px;
@@ -191,8 +206,11 @@
       capsule.classList.toggle("unlocked", !locked);
       transEl.style.fontSize = `${baseFont}px`;
       origEl.style.fontSize = `${Math.max(11, baseFont - 4)}px`;
-      bgAlpha = Math.max(0.24, Math.min(0.95, (cfg.bg_opacity || 168) / 255));
-      capsule.style.background = `rgba(8, 10, 14, ${bgAlpha})`;
+      const opVal = cfg.bg_opacity === undefined || cfg.bg_opacity === null ? 168 : Number(cfg.bg_opacity);
+      const clearBg = opVal <= 8;
+      capsule.classList.toggle("cinema-clear", clearBg);
+      bgAlpha = clearBg ? 0 : Math.max(0.08, Math.min(0.95, opVal / 255));
+      capsule.style.background = clearBg ? "transparent" : `rgba(8, 10, 14, ${bgAlpha})`;
       if (!hasActiveSub) {
         showIdleState();
       }
@@ -213,7 +231,7 @@
       clearTimeout(windowHideTimer);
       capsule.classList.remove("idle");
       idleHint.style.display = "none";
-      capsule.style.background = `rgba(8, 10, 14, ${bgAlpha})`;
+      capsule.style.background = bgAlpha === 0 ? "transparent" : `rgba(8, 10, 14, ${bgAlpha})`;
 
       origEl.textContent = showOrig ? (s.original_text || "") : "";
       origEl.style.display = origEl.textContent ? "-webkit-box" : "none";

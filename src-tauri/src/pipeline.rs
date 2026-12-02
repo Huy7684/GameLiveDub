@@ -373,6 +373,7 @@ impl PipelineManager {
         tauri::async_runtime::spawn(async move {
             let mut win_states: HashMap<u64, WindowScanState> = HashMap::new();
             let mut was_focus_paused = false;
+            let mut pending_stable: Option<(String, Instant)> = None;
             let emit_guard = Arc::new(RealtimeEmitGuard::new());
 
             while !stop_flag.load(Ordering::Relaxed) {
@@ -382,6 +383,7 @@ impl PipelineManager {
 
                 if ocr_reset.swap(false, Ordering::Relaxed) {
                     win_states.clear();
+                    pending_stable = None;
                 }
 
                 let target_locked = cur_hwnd != 0 || !cfg.target_process.trim().is_empty();
@@ -493,36 +495,98 @@ impl PipelineManager {
                                                 }
                                             }
                                         }
-                                        if let Some(delta_text) =
-                                            extract_dedup_delta(&dedup, &cfg, &outcome.text)
-                                        {
-                                            let my_seq = emit_guard
-                                                .latest_ocr_seq
-                                                .fetch_add(1, Ordering::SeqCst)
-                                                + 1;
-                                            let app_c = app.clone();
-                                            let client_c = client.clone();
-                                            let translator_c = translator.clone();
-                                            let tts_c = tts.clone();
-                                            let cfg_c = cfg.clone();
-                                            let guard_c = emit_guard.clone();
-                                            tauri::async_runtime::spawn(async move {
-                                                translate_and_emit(
-                                                    &app_c,
-                                                    &client_c,
-                                                    &translator_c,
-                                                    &tts_c,
-                                                    &cfg_c,
-                                                    delta_text,
-                                                    "OCR",
-                                                    t0,
-                                                    Some((&guard_c, my_seq)),
-                                                )
-                                                .await;
-                                            });
+                                        // Typewriter / partial-reveal guard (LunaTranslator / Translumo style):
+                                        // Complete punctuated sentences fire immediately (0ms delay), whereas
+                                        // unfinished prefixes wait up to 140ms if text is actively growing longer.
+                                        let norm_now = normalize_text(&outcome.text);
+                                        let ends_complete = norm_now.ends_with(['.', '!', '?', '…', '。', '！', '？']);
+                                        let ready_to_translate = if ends_complete {
+                                            pending_stable = None;
+                                            Some(norm_now)
+                                        } else if let Some((prev_pending, first_seen)) = &pending_stable {
+                                            let sim = text_similarity(&norm_now, prev_pending);
+                                            let grew = norm_now.chars().count() > prev_pending.chars().count() + 2
+                                                && sim >= 0.55;
+                                            if grew && first_seen.elapsed() < Duration::from_millis(140) {
+                                                pending_stable = Some((norm_now, *first_seen));
+                                                None
+                                            } else {
+                                                pending_stable = None;
+                                                Some(norm_now)
+                                            }
+                                        } else if norm_now.split_whitespace().count() <= 4 {
+                                            // Hold very short unpunctuated fragments 1 scan in case the line is still typing out
+                                            pending_stable = Some((norm_now, Instant::now()));
+                                            None
+                                        } else {
+                                            Some(norm_now)
+                                        };
+
+                                        if let Some(ready_text) = ready_to_translate {
+                                            if let Some(delta_text) =
+                                                extract_dedup_delta(&dedup, &cfg, &ready_text)
+                                            {
+                                                let my_seq = emit_guard
+                                                    .latest_ocr_seq
+                                                    .fetch_add(1, Ordering::SeqCst)
+                                                    + 1;
+                                                let app_c = app.clone();
+                                                let client_c = client.clone();
+                                                let translator_c = translator.clone();
+                                                let tts_c = tts.clone();
+                                                let cfg_c = cfg.clone();
+                                                let guard_c = emit_guard.clone();
+                                                tauri::async_runtime::spawn(async move {
+                                                    translate_and_emit(
+                                                        &app_c,
+                                                        &client_c,
+                                                        &translator_c,
+                                                        &tts_c,
+                                                        &cfg_c,
+                                                        delta_text,
+                                                        "OCR",
+                                                        t0,
+                                                        Some((&guard_c, my_seq)),
+                                                    )
+                                                    .await;
+                                                });
+                                            }
                                         }
                                     }
-                                    Ok(_) => {}
+                                    Ok(_) => {
+                                        if let Some((leftover, seen_at)) = pending_stable.take() {
+                                            if seen_at.elapsed() < Duration::from_millis(500) {
+                                                if let Some(delta_text) =
+                                                    extract_dedup_delta(&dedup, &cfg, &leftover)
+                                                {
+                                                    let my_seq = emit_guard
+                                                        .latest_ocr_seq
+                                                        .fetch_add(1, Ordering::SeqCst)
+                                                        + 1;
+                                                    let app_c = app.clone();
+                                                    let client_c = client.clone();
+                                                    let translator_c = translator.clone();
+                                                    let tts_c = tts.clone();
+                                                    let cfg_c = cfg.clone();
+                                                    let guard_c = emit_guard.clone();
+                                                    tauri::async_runtime::spawn(async move {
+                                                        translate_and_emit(
+                                                            &app_c,
+                                                            &client_c,
+                                                            &translator_c,
+                                                            &tts_c,
+                                                            &cfg_c,
+                                                            delta_text,
+                                                            "OCR",
+                                                            t0,
+                                                            Some((&guard_c, my_seq)),
+                                                        )
+                                                        .await;
+                                                    });
+                                                }
+                                            }
+                                        }
+                                    }
                                     Err(err) => {
                                         let _ = app.emit("pipeline-error", format!("OCR error: {err}"));
                                     }

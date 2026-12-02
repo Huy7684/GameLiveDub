@@ -1269,8 +1269,37 @@ async fn run_local_ocr_blocking(
                     &exclude_rects,
                 );
                 let norm_y_range = kept_norm_y_range(&kept, height);
+                let text = join_ocr_lines(kept.iter().copied());
+
+                // Translumo / RSTGameTranslation technique: when PP-OCR looks noisy/weak on a
+                // compact subtitle strip, run high-contrast white-text isolation + Windows OCR and
+                // keep whichever yields the cleaner readability score.
+                let has_glitch = text
+                    .chars()
+                    .any(|c| matches!(c, '|' | '~' | '^' | '_' | '\\' | '<' | '>'));
+                if height <= 420 && !text.is_empty() && (has_glitch || ocr_readability_score(&text) < 18) {
+                    let isolated = isolate_high_contrast_text_rgba(&rgba, width, height);
+                    if let Ok(iso_lines) = windows_ocr_lines(isolated, width, height, lang.clone()) {
+                        let iso_kept = select_subtitle_lines_multi(
+                            &iso_lines,
+                            &scan_region,
+                            spatial,
+                            &exclude_rects,
+                        );
+                        let iso_text = join_ocr_lines(iso_kept.iter().copied());
+                        if !iso_text.is_empty()
+                            && ocr_readability_score(&iso_text) > ocr_readability_score(&text) + 4
+                        {
+                            let iso_range = kept_norm_y_range(&iso_kept, height).or(norm_y_range);
+                            return Ok(OcrOutcome {
+                                text: iso_text,
+                                norm_y_range: iso_range,
+                            });
+                        }
+                    }
+                }
                 return Ok(OcrOutcome {
-                    text: join_ocr_lines(kept.iter().copied()),
+                    text,
                     norm_y_range,
                 });
             }

@@ -292,7 +292,8 @@ async function persistConfig() {
   currentConfig.overlay.enabled = document.getElementById("overlay_enabled").checked;
   currentConfig.overlay.show_original = document.getElementById("overlay_show_original").checked;
   currentConfig.overlay.font_size = Number(document.getElementById("overlay_font_size").value) || 18;
-  currentConfig.overlay.bg_opacity = Number(document.getElementById("overlay_bg_opacity").value) || 175;
+  const rawOp = Number(document.getElementById("overlay_bg_opacity").value);
+  currentConfig.overlay.bg_opacity = Number.isFinite(rawOp) ? Math.max(0, Math.min(240, rawOp)) : 175;
   currentConfig.overlay.width = Number(document.getElementById("overlay_width").value) || 860;
 
   await invoke("save_config", { cfg: currentConfig });

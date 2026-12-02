@@ -15,7 +15,12 @@ const HALLUCINATIONS: &[&str] = &[
 ];
 
 pub fn normalize_text(text: &str) -> String {
-    text.split_whitespace().collect::<Vec<_>>().join(" ")
+    text.split_whitespace()
+        .collect::<Vec<_>>()
+        .join(" ")
+        .trim_matches(|c: char| matches!(c, '|' | '~' | '^' | '_' | '`' | '•'))
+        .trim()
+        .to_string()
 }
 
 /// Repairs frequent Windows OCR confusions on thin white game fonts (`I` -> `l` or `|`).
