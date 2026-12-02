@@ -82,18 +82,9 @@ pub fn split_tts_chunks(text: &str, max_len: usize) -> Vec<String> {
     chunks
 }
 
-enum AudioPayload {
-    Mp3(Vec<u8>),
-    Pcm {
-        samples: Vec<f32>,
-        sample_rate: u32,
-        channels: u16,
-    },
-}
-
 enum PlayerCmd {
     Play {
-        payload: AudioPayload,
+        mp3: Vec<u8>,
         volume: f32,
         speed: f32,
         interrupt: bool,
@@ -102,7 +93,6 @@ enum PlayerCmd {
 }
 
 type Mp3Cache = Arc<Mutex<(HashMap<(String, String), Vec<u8>>, VecDeque<(String, String)>)>>;
-type PcmCache = Arc<Mutex<(HashMap<String, (Vec<f32>, u32)>, VecDeque<String>)>>;
 
 pub struct TtsEngine {
     muted: Arc<AtomicBool>,
@@ -114,7 +104,6 @@ pub struct TtsEngine {
     sink_depth: Arc<AtomicUsize>,
     player_tx: Sender<PlayerCmd>,
     cache: Mp3Cache,
-    pcm_cache: PcmCache,
 }
 
 impl TtsEngine {
@@ -127,7 +116,6 @@ impl TtsEngine {
         let pending_sentences = Arc::new(AtomicUsize::new(0));
         let sink_depth = Arc::new(AtomicUsize::new(0));
         let cache = Arc::new(Mutex::new((HashMap::new(), VecDeque::with_capacity(128))));
-        let pcm_cache = Arc::new(Mutex::new((HashMap::new(), VecDeque::with_capacity(128))));
         let (tx, rx) = mpsc::channel::<PlayerCmd>();
 
         let playing_flag = is_playing.clone();
@@ -145,7 +133,7 @@ impl TtsEngine {
             loop {
                 match rx.recv_timeout(Duration::from_millis(60)) {
                     Ok(PlayerCmd::Play {
-                        payload,
+                        mp3,
                         volume,
                         speed,
                         interrupt,
@@ -165,37 +153,18 @@ impl TtsEngine {
                             speed.clamp(0.75, 2.20)
                         };
                         sink.set_volume(volume.clamp(0.0, 1.0));
-                        match payload {
-                            AudioPayload::Mp3(mp3) => {
-                                if let Some(voiced) = build_voiced_tts_source(&mp3, effective_speed) {
-                                    sink.set_speed(1.0);
-                                    sink.append(voiced);
-                                    sink.play();
-                                    depth_flag.store(sink.len(), Ordering::Relaxed);
-                                    playing_flag.store(true, Ordering::Relaxed);
-                                } else if let Ok(source) = Decoder::new(Cursor::new(mp3)) {
-                                    sink.set_speed(effective_speed.clamp(0.75, 1.65));
-                                    sink.append(source);
-                                    sink.play();
-                                    depth_flag.store(sink.len(), Ordering::Relaxed);
-                                    playing_flag.store(true, Ordering::Relaxed);
-                                }
-                            }
-                            AudioPayload::Pcm {
-                                samples,
-                                sample_rate,
-                                channels,
-                            } => {
-                                if let Some(voiced) =
-                                    build_voiced_pcm_source(&samples, channels, sample_rate, effective_speed)
-                                {
-                                    sink.set_speed(1.0);
-                                    sink.append(voiced);
-                                    sink.play();
-                                    depth_flag.store(sink.len(), Ordering::Relaxed);
-                                    playing_flag.store(true, Ordering::Relaxed);
-                                }
-                            }
+                        if let Some(voiced) = build_voiced_tts_source(&mp3, effective_speed) {
+                            sink.set_speed(1.0);
+                            sink.append(voiced);
+                            sink.play();
+                            depth_flag.store(sink.len(), Ordering::Relaxed);
+                            playing_flag.store(true, Ordering::Relaxed);
+                        } else if let Ok(source) = Decoder::new(Cursor::new(mp3)) {
+                            sink.set_speed(effective_speed.clamp(0.75, 1.65));
+                            sink.append(source);
+                            sink.play();
+                            depth_flag.store(sink.len(), Ordering::Relaxed);
+                            playing_flag.store(true, Ordering::Relaxed);
                         }
                     }
                     Ok(PlayerCmd::StopAll) => {
@@ -234,7 +203,6 @@ impl TtsEngine {
             sink_depth,
             player_tx: tx,
             cache,
-            pcm_cache,
         }
     }
 
@@ -287,7 +255,6 @@ impl TtsEngine {
         let pending_sentences = self.pending_sentences.clone();
         let player_tx = self.player_tx.clone();
         let cache = self.cache.clone();
-        let pcm_cache = self.pcm_cache.clone();
 
         tauri::async_runtime::spawn(async move {
             let res = speak_with_shared(
@@ -300,7 +267,6 @@ impl TtsEngine {
                 &enqueue_lock,
                 &player_tx,
                 &cache,
-                &pcm_cache,
             )
             .await;
             pending_sentences.fetch_sub(1, Ordering::SeqCst);
@@ -331,7 +297,6 @@ impl TtsEngine {
             &self.enqueue_lock,
             &self.player_tx,
             &self.cache,
-            &self.pcm_cache,
         )
         .await
     }
@@ -350,7 +315,7 @@ async fn fetch_mp3_cached(
 
     let resp = client
         .get("https://translate.google.com/translate_tts")
-        .timeout(Duration::from_millis(1500))
+        .timeout(Duration::from_millis(1100))
         .query(&[
             ("ie", "UTF-8"),
             ("tl", lang),
@@ -384,33 +349,6 @@ async fn fetch_mp3_cached(
     Ok(bytes)
 }
 
-async fn synthesize_vi_pcm_cached(
-    pcm_cache: &PcmCache,
-    chunk: &str,
-) -> Result<(Vec<f32>, u32), String> {
-    if let Some(hit) = pcm_cache.lock().0.get(chunk).cloned() {
-        return Ok(hit);
-    }
-    let chunk_owned = chunk.to_string();
-    let (samples, sr) =
-        tokio::task::spawn_blocking(move || crate::tts_offline::synthesize_vietnamese(&chunk_owned))
-            .await
-            .map_err(|e| format!("Offline TTS join error: {e}"))??;
-    if !samples.is_empty() {
-        let mut guard = pcm_cache.lock();
-        if guard.0.len() >= 128 {
-            if let Some(old) = guard.1.pop_front() {
-                guard.0.remove(&old);
-            }
-        }
-        guard
-            .0
-            .insert(chunk.to_string(), (samples.clone(), sr));
-        guard.1.push_back(chunk.to_string());
-    }
-    Ok((samples, sr))
-}
-
 #[allow(clippy::too_many_arguments)]
 async fn speak_with_shared(
     client: &Client,
@@ -422,9 +360,8 @@ async fn speak_with_shared(
     enqueue_lock: &Arc<AsyncMutex<()>>,
     player_tx: &Sender<PlayerCmd>,
     cache: &Mp3Cache,
-    pcm_cache: &PcmCache,
 ) -> Result<(), String> {
-    let chunks = split_tts_chunks_fast_first(text, 56, 135);
+    let chunks = split_tts_chunks_fast_first(text, 48, 130);
     if chunks.is_empty() {
         return Ok(());
     }
@@ -436,73 +373,8 @@ async fn speak_with_shared(
     let vol = cfg.tts_volume as f32 / 100.0;
     let speed = cfg.tts_speed.clamp(0.75, 2.20);
 
-    let prefer_offline_vi = lang.eq_ignore_ascii_case("vi")
-        && crate::tts_offline::is_available()
-        && cfg.tts_engine != "google_tts";
-
-    if prefer_offline_vi {
-        if chunks.len() == 1 {
-            if let Ok((samples, sr)) = synthesize_vi_pcm_cached(pcm_cache, &chunks[0]).await {
-                if muted.load(Ordering::Relaxed) || speech_gen.load(Ordering::Relaxed) != my_gen {
-                    return Ok(());
-                }
-                if !samples.is_empty() {
-                    let _guard = enqueue_lock.lock().await;
-                    let _ = player_tx.send(PlayerCmd::Play {
-                        payload: AudioPayload::Pcm {
-                            samples,
-                            sample_rate: sr,
-                            channels: 1,
-                        },
-                        volume: vol,
-                        speed,
-                        interrupt: cfg.interrupt_previous_tts,
-                    });
-                }
-                return Ok(());
-            }
-        } else {
-            let _guard = enqueue_lock.lock().await;
-            let mut offline_ok = true;
-            for (idx, chunk) in chunks.iter().enumerate() {
-                if muted.load(Ordering::Relaxed) || speech_gen.load(Ordering::Relaxed) != my_gen {
-                    return Ok(());
-                }
-                match synthesize_vi_pcm_cached(pcm_cache, chunk).await {
-                    Ok((samples, sr)) => {
-                        if muted.load(Ordering::Relaxed)
-                            || speech_gen.load(Ordering::Relaxed) != my_gen
-                        {
-                            return Ok(());
-                        }
-                        if !samples.is_empty() {
-                            let _ = player_tx.send(PlayerCmd::Play {
-                                payload: AudioPayload::Pcm {
-                                    samples,
-                                    sample_rate: sr,
-                                    channels: 1,
-                                },
-                                volume: vol,
-                                speed,
-                                interrupt: idx == 0 && cfg.interrupt_previous_tts,
-                            });
-                        }
-                    }
-                    Err(_) if idx == 0 => {
-                        offline_ok = false;
-                        break;
-                    }
-                    Err(_) => break,
-                }
-            }
-            if offline_ok {
-                return Ok(());
-            }
-        }
-    }
-
-    // Prefetch up to 3 clauses concurrently BEFORE acquiring the enqueue lock so slow HTTP
-    // never stalls subsequent sentences.
+    // Fire all chunk HTTP fetches concurrently, then stream chunk 0 to the speaker the instant it arrives
+    // without waiting for slower trailing chunks.
     let mut handles = Vec::with_capacity(chunks.len());
     for chunk in chunks {
         let c = client.clone();
@@ -513,10 +385,10 @@ async fn speak_with_shared(
         }));
     }
 
-    let mut fetched_chunks = Vec::with_capacity(handles.len());
-    for h in handles {
+    let _guard = enqueue_lock.lock().await;
+    for (idx, h) in handles.into_iter().enumerate() {
         if muted.load(Ordering::Relaxed) || speech_gen.load(Ordering::Relaxed) != my_gen {
-            return Ok(());
+            break;
         }
         let bytes = h
             .await
@@ -525,19 +397,10 @@ async fn speak_with_shared(
             || muted.load(Ordering::Relaxed)
             || speech_gen.load(Ordering::Relaxed) != my_gen
         {
-            return Ok(());
-        }
-        fetched_chunks.push(bytes);
-    }
-
-    // Hold enqueue_lock only for instant channel sends so chunks of one sentence never interleave
-    let _guard = enqueue_lock.lock().await;
-    for (idx, bytes) in fetched_chunks.into_iter().enumerate() {
-        if muted.load(Ordering::Relaxed) || speech_gen.load(Ordering::Relaxed) != my_gen {
             break;
         }
         let _ = player_tx.send(PlayerCmd::Play {
-            payload: AudioPayload::Mp3(bytes),
+            mp3: bytes,
             volume: vol,
             speed,
             interrupt: idx == 0 && cfg.interrupt_previous_tts,
@@ -649,7 +512,7 @@ fn wsola_stretch_frames(
         }
     }
 
-    let search_rad = ((sample_rate as f32) * 0.010).round() as usize;
+    let search_rad = ((sample_rate as f32) * 0.007).round() as usize;
     let ana_hop_f = (syn_hop as f32) * tempo;
     let max_start = in_frames - win_len;
 
@@ -667,7 +530,7 @@ fn wsola_stretch_frames(
         let search_hi = (nom_pos + search_rad).min(max_start);
 
         let ref_e: f32 = (0..syn_hop)
-            .step_by(2)
+            .step_by(4)
             .map(|i| {
                 let v = mono[nat_pos + i];
                 v * v
@@ -679,10 +542,10 @@ fn wsola_stretch_frames(
         } else {
             let mut best_idx = nom_pos;
             let mut best_score = f32::NEG_INFINITY;
-            for cand in search_lo..=search_hi {
+            for cand in (search_lo..=search_hi).step_by(2) {
                 let mut dot = 0.0f32;
                 let mut cand_e = 0.0f32;
-                for i in (0..syn_hop).step_by(2) {
+                for i in (0..syn_hop).step_by(4) {
                     let r = mono[nat_pos + i];
                     let x = mono[cand + i];
                     dot += r * x;
@@ -756,34 +619,24 @@ fn shape_voice_tone(samples: &mut [f32], channels: usize, sample_rate: u32) {
     }
 }
 
-fn build_voiced_pcm_source(
-    raw: &[f32],
-    channels: u16,
-    sample_rate: u32,
-    target_speed: f32,
-) -> Option<SamplesBuffer<f32>> {
-    if raw.is_empty() {
-        return None;
-    }
-    let ch = channels.max(1);
-    let sr = sample_rate.max(8000);
-    let trimmed = trim_silence_frames(raw, ch as usize, sr);
-    let wsola_tempo = (target_speed / WARM_PITCH_FACTOR).clamp(0.70, 2.60);
-    let mut stretched = wsola_stretch_frames(&trimmed, ch as usize, sr, wsola_tempo);
-    shape_voice_tone(&mut stretched, ch as usize, sr);
-    let warm_rate = ((sr as f32) * WARM_PITCH_FACTOR)
-        .round()
-        .clamp(8000.0, 96000.0) as u32;
-    Some(SamplesBuffer::new(ch, warm_rate, stretched))
-}
-
 fn build_voiced_tts_source(mp3: &[u8], target_speed: f32) -> Option<SamplesBuffer<f32>> {
     let cursor = Cursor::new(mp3.to_vec());
     let decoder = Decoder::new(cursor).ok()?;
     let channels = decoder.channels().max(1);
     let sample_rate = decoder.sample_rate().max(8000);
     let raw: Vec<f32> = decoder.map(|s| (s as f32) / 32768.0).collect();
-    build_voiced_pcm_source(&raw, channels, sample_rate, target_speed)
+    if raw.is_empty() {
+        return None;
+    }
+
+    let trimmed = trim_silence_frames(&raw, channels as usize, sample_rate);
+    let wsola_tempo = (target_speed / WARM_PITCH_FACTOR).clamp(0.70, 2.60);
+    let mut stretched = wsola_stretch_frames(&trimmed, channels as usize, sample_rate, wsola_tempo);
+    shape_voice_tone(&mut stretched, channels as usize, sample_rate);
+    let warm_rate = ((sample_rate as f32) * WARM_PITCH_FACTOR)
+        .round()
+        .clamp(8000.0, 96000.0) as u32;
+    Some(SamplesBuffer::new(channels, warm_rate, stretched))
 }
 
 #[cfg(test)]

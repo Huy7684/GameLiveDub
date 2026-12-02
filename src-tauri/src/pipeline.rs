@@ -296,13 +296,35 @@ impl PipelineManager {
                 crate::ocr_paddle::prewarm_for_lang(&lang);
             });
         }
-        if cfg.dubbing_enabled
-            && cfg.tts_engine != "google_tts"
-            && (cfg.target_lang.is_empty() || cfg.target_lang.eq_ignore_ascii_case("vi"))
-            && crate::tts_offline::is_available()
-        {
-            tauri::async_runtime::spawn_blocking(crate::tts_offline::prewarm);
-        }
+        // Prewarm Google Translate & Google TTS TLS sockets on startup so the very first line has zero handshake delay
+        let warm_client = client.clone();
+        let warm_tts = cfg.dubbing_enabled;
+        let warm_lang = if cfg.target_lang.trim().is_empty() {
+            "vi".to_string()
+        } else {
+            cfg.target_lang.clone()
+        };
+        let warm_trans = cfg.translator_engine == "google_free";
+        tauri::async_runtime::spawn(async move {
+            if warm_trans {
+                let _ = warm_client
+                    .get("https://clients5.google.com/translate_a/t")
+                    .timeout(Duration::from_millis(1200))
+                    .query(&[("client", "dict-chrome-ex"), ("sl", "en"), ("tl", warm_lang.as_str()), ("q", "ok")])
+                    .header("User-Agent", "Mozilla/5.0")
+                    .send()
+                    .await;
+            }
+            if warm_tts {
+                let _ = warm_client
+                    .get("https://translate.google.com/translate_tts")
+                    .timeout(Duration::from_millis(1200))
+                    .query(&[("ie", "UTF-8"), ("tl", warm_lang.as_str()), ("client", "tw-ob"), ("ttsspeed", "1"), ("q", "a")])
+                    .header("User-Agent", "Mozilla/5.0")
+                    .send()
+                    .await;
+            }
+        });
         let key = cfg.ai_api_key.trim().to_string();
         if key.is_empty() {
             return;

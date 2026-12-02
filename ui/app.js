@@ -251,7 +251,6 @@ const TEXT_FIELDS = [
   "ocr_engine",
   "stt_engine",
   "translator_engine",
-  "tts_engine",
   "ai_model",
   "ai_api_key",
   "stt_api_key",

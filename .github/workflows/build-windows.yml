@@ -97,13 +97,13 @@ jobs:
         with:
           workspaces: src-tauri
 
-      - name: Cache fast PP-OCRv6 Tiny Det + PP-OCRv5 Rec + Offline VI TTS models
+      - name: Cache fast PP-OCRv6 Tiny Det + PP-OCRv5 Rec models
         uses: actions/cache@v4
         with:
           path: src-tauri/models
-          key: ppocr-v6tiny-v5rec-vitts-v1
+          key: ppocr-v6tiny-v5rec-v1
 
-      - name: Download fast PP-OCRv6 Tiny Det + PP-OCRv5 Rec + Offline VI TTS models
+      - name: Download fast PP-OCRv6 Tiny Det + PP-OCRv5 Rec models
         shell: pwsh
         run: |
           New-Item -ItemType Directory -Force src-tauri/models | Out-Null
@@ -117,8 +117,7 @@ jobs:
             @{ url = "https://huggingface.co/PaddlePaddle/latin_PP-OCRv5_mobile_rec_onnx/resolve/main/inference.onnx"; dst = "ppocrv5_rec_latin.onnx" },
             @{ url = "https://huggingface.co/PaddlePaddle/latin_PP-OCRv5_mobile_rec_onnx/resolve/main/inference.yml"; dst = "ppocrv5_rec_latin.yml" },
             @{ url = "https://huggingface.co/PaddlePaddle/korean_PP-OCRv5_mobile_rec_onnx/resolve/main/inference.onnx"; dst = "ppocrv5_rec_korean.onnx" },
-            @{ url = "https://huggingface.co/PaddlePaddle/korean_PP-OCRv5_mobile_rec_onnx/resolve/main/inference.yml"; dst = "ppocrv5_rec_korean.yml" },
-            @{ url = "https://huggingface.co/Xenova/mms-tts-vie/resolve/main/onnx/model_quantized.onnx"; dst = "mms_tts_vie.onnx" }
+            @{ url = "https://huggingface.co/PaddlePaddle/korean_PP-OCRv5_mobile_rec_onnx/resolve/main/inference.yml"; dst = "ppocrv5_rec_korean.yml" }
           )
           foreach ($f in $files) {
             $outPath = "src-tauri/models/$($f.dst)"
