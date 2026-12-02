@@ -18,6 +18,25 @@ use tokio::sync::mpsc;
 const LOCK_STREAK_REQUIRED: u32 = 5;
 const TRACKER_HISTORY_WINDOW: usize = 7;
 
+fn set_process_high_priority(high: bool) {
+    #[cfg(windows)]
+    {
+        use windows::Win32::System::Threading::{
+            GetCurrentProcess, SetPriorityClass, HIGH_PRIORITY_CLASS, NORMAL_PRIORITY_CLASS,
+        };
+        unsafe {
+            let class = if high {
+                HIGH_PRIORITY_CLASS
+            } else {
+                NORMAL_PRIORITY_CLASS
+            };
+            let _ = SetPriorityClass(GetCurrentProcess(), class);
+        }
+    }
+    #[cfg(not(windows))]
+    let _ = high;
+}
+
 struct WindowScanState {
     tracker: AutoSubtitleTracker,
     prev_luma: Option<Vec<u8>>,
@@ -264,6 +283,7 @@ impl PipelineManager {
         if self.running.swap(true, Ordering::SeqCst) {
             return true;
         }
+        set_process_high_priority(true);
         self.stop_flag.store(false, Ordering::SeqCst);
         self.ocr_reset.store(true, Ordering::Relaxed);
         self.dedup.lock().clear();
@@ -351,6 +371,7 @@ impl PipelineManager {
         if !self.running.swap(false, Ordering::SeqCst) {
             return false;
         }
+        set_process_high_priority(false);
         self.stop_flag.store(true, Ordering::SeqCst);
         self.tts.stop_current();
         let _ = app.emit("audio-level", 0.0f32);
@@ -371,18 +392,15 @@ impl PipelineManager {
         tauri::async_runtime::spawn(async move {
             let mut win_states: HashMap<u64, WindowScanState> = HashMap::new();
             let mut was_focus_paused = false;
-            let mut empty_ocr_streak: u32 = 0;
-            let mut last_ocr_ms: u64 = 0;
             let emit_guard = Arc::new(RealtimeEmitGuard::new());
 
             while !stop_flag.load(Ordering::Relaxed) {
                 let cfg = cfg_lock.read().clone();
-                let interval = Duration::from_millis(cfg.ocr_interval_ms.clamp(100, 3000));
+                let interval = Duration::from_millis(cfg.ocr_interval_ms.clamp(35, 3000));
                 let cur_hwnd = target_hwnd_arc.load(Ordering::Relaxed);
 
                 if ocr_reset.swap(false, Ordering::Relaxed) {
                     win_states.clear();
-                    empty_ocr_streak = 0;
                 }
 
                 let target_locked = cur_hwnd != 0 || !cfg.target_process.trim().is_empty();
@@ -467,31 +485,6 @@ impl PipelineManager {
                             };
 
                             if diff >= cfg.ocr_diff_threshold || row_diff >= 7.5 {
-                                // Fast Wait-for-Stability: normal subtitle pops (row_diff >= 10.5) run OCR immediately;
-                                // only gentle fades wait a single 35ms frame.
-                                let mut cur_w = w;
-                                let mut cur_h = h;
-                                let mut cur_rgba = rgba;
-                                let mut cur_luma = luma;
-                                if !is_probe && row_diff < 10.5 {
-                                    tokio::time::sleep(Duration::from_millis(35)).await;
-                                    if !stop_flag.load(Ordering::Relaxed) {
-                                        let settle_region = region.clone();
-                                        if let Ok(Ok((sw, sh, mut srgba))) = tokio::task::spawn_blocking(move || {
-                                            ocr::capture_region_rgba(&settle_region)
-                                        })
-                                        .await
-                                        {
-                                            ocr::mask_excluded_rects(&mut srgba, sw, sh, &region, &exclude_rects);
-                                            let sluma = ocr::downsample_luma(&srgba, sw, sh);
-                                            cur_w = sw;
-                                            cur_h = sh;
-                                            cur_rgba = srgba;
-                                            cur_luma = sluma;
-                                        }
-                                    }
-                                }
-                                let (w, h, rgba, luma) = (cur_w, cur_h, cur_rgba, cur_luma);
                                 {
                                     let ws = win_states.entry(state_key).or_insert_with(WindowScanState::new);
                                     if is_probe {
@@ -504,8 +497,6 @@ impl PipelineManager {
 
                                 match ocr::run_ocr(&client, rgba, w, h, &cfg, region.clone(), exclude_rects).await {
                                     Ok(outcome) if !outcome.text.trim().is_empty() => {
-                                        empty_ocr_streak = 0;
-                                        last_ocr_ms = t0.elapsed().as_millis() as u64;
                                         if cfg.auto_lock_subtitle_band {
                                             if let Some(full_band) = &full_band_opt {
                                                 let ws = win_states.entry(state_key).or_insert_with(WindowScanState::new);
@@ -550,10 +541,7 @@ impl PipelineManager {
                                             });
                                         }
                                     }
-                                    Ok(_) => {
-                                        empty_ocr_streak = empty_ocr_streak.saturating_add(1);
-                                        last_ocr_ms = t0.elapsed().as_millis() as u64;
-                                    }
+                                    Ok(_) => {}
                                     Err(err) => {
                                         let _ = app.emit("pipeline-error", format!("OCR error: {err}"));
                                     }
@@ -569,13 +557,7 @@ impl PipelineManager {
                     }
                 }
 
-                // Back off gently only after 5+ consecutive empty scenery scans so brief dialogue pauses stay snappy
-                let adaptive_wait = if empty_ocr_streak >= 5 && last_ocr_ms >= 90 {
-                    interval + Duration::from_millis((last_ocr_ms / 3).min(80))
-                } else {
-                    interval
-                };
-                tokio::time::sleep(adaptive_wait).await;
+                tokio::time::sleep(interval).await;
             }
         });
     }

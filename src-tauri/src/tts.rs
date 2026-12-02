@@ -109,9 +109,9 @@ impl TtsEngine {
                             }
                         }
                         let effective_speed = if !interrupt && !sink.empty() {
-                            (speed * 1.10).clamp(0.75, 2.15)
+                            (speed * 1.08).clamp(0.75, 2.30)
                         } else {
-                            speed.clamp(0.75, 2.05)
+                            speed.clamp(0.75, 2.20)
                         };
                         sink.set_volume(volume.clamp(0.0, 1.0));
                         if let Some(voiced) = build_voiced_tts_source(&mp3, effective_speed) {
@@ -332,7 +332,7 @@ async fn speak_with_shared(
         cfg.target_lang.trim()
     };
     let vol = cfg.tts_volume as f32 / 100.0;
-    let speed = cfg.tts_speed.clamp(0.75, 2.05);
+    let speed = cfg.tts_speed.clamp(0.75, 2.20);
 
     // Prefetch up to 3 clauses concurrently BEFORE acquiring the enqueue lock so slow HTTP
     // never stalls subsequent sentences.
@@ -379,7 +379,7 @@ async fn speak_with_shared(
     Ok(())
 }
 
-const WARM_PITCH_FACTOR: f32 = 0.96;
+const WARM_PITCH_FACTOR: f32 = 0.94;
 
 /// Strips dead leading/trailing MP3 silence and applies tiny anti-click edge fades.
 fn trim_silence_frames(samples: &[f32], channels: usize, sample_rate: u32) -> Vec<f32> {
@@ -409,8 +409,8 @@ fn trim_silence_frames(samples: &[f32], channels: usize, sample_rate: u32) -> Ve
         return samples.to_vec();
     }
 
-    let pad_start = (sample_rate as usize) / 65;
-    let pad_end = (sample_rate as usize) / 40;
+    let pad_start = (sample_rate as usize) / 100;
+    let pad_end = (sample_rate as usize) / 55;
     let start_f = first_active.saturating_sub(pad_start);
     let end_f = (last_active + 1 + pad_end).min(total_frames);
     if end_f.saturating_sub(start_f) <= min_frames {
@@ -452,7 +452,8 @@ fn wsola_stretch_frames(
     }
 
     let in_frames = samples.len() / ch;
-    let win_len = (((sample_rate as f32) * 0.036).round() as usize).max(64) & !1;
+    // 26ms crisp window keeps Vietnamese syllables distinct even at 1.70x–2.20x speed
+    let win_len = (((sample_rate as f32) * 0.026).round() as usize).max(64) & !1;
     let syn_hop = win_len / 2;
     if in_frames < win_len * 2 {
         return samples.to_vec();
@@ -481,7 +482,7 @@ fn wsola_stretch_frames(
         }
     }
 
-    let search_rad = ((sample_rate as f32) * 0.012).round() as usize;
+    let search_rad = ((sample_rate as f32) * 0.010).round() as usize;
     let ana_hop_f = (syn_hop as f32) * tempo;
     let max_start = in_frames - win_len;
 
@@ -550,8 +551,8 @@ fn wsola_stretch_frames(
     out
 }
 
-/// Applies gentle high-shelf warmth (~-2.4 dB above 2.4 kHz), smooth RMS leveling,
-/// and soft peak limiting so synthetic TTS voices sound warmer and less fatiguing.
+/// Applies calm high-shelf de-harshness (~-1.8 dB above 3.6 kHz) + consonant-clear
+/// RMS leveling so 1.70x+ dubbing stays natural, intelligible, and easy to listen to.
 fn shape_voice_tone(samples: &mut [f32], channels: usize, sample_rate: u32) {
     let ch = channels.max(1);
     if samples.is_empty() {
@@ -559,14 +560,14 @@ fn shape_voice_tone(samples: &mut [f32], channels: usize, sample_rate: u32) {
     }
 
     let lp_alpha =
-        1.0 - (-2.0 * std::f32::consts::PI * 2400.0 / (sample_rate.max(8000) as f32)).exp();
+        1.0 - (-2.0 * std::f32::consts::PI * 3600.0 / (sample_rate.max(8000) as f32)).exp();
     let mut lp_state = vec![0.0f32; ch];
     let mut sum_sq = 0.0f64;
 
     for frame in samples.chunks_exact_mut(ch) {
         for (c, s) in frame.iter_mut().enumerate() {
             lp_state[c] += lp_alpha * (*s - lp_state[c]);
-            let warm = 0.76 * *s + 0.24 * lp_state[c];
+            let warm = 0.82 * *s + 0.18 * lp_state[c];
             *s = warm;
             sum_sq += (warm as f64) * (warm as f64);
         }
@@ -574,7 +575,7 @@ fn shape_voice_tone(samples: &mut [f32], channels: usize, sample_rate: u32) {
 
     let rms = (sum_sq / (samples.len() as f64)).sqrt() as f32;
     let gain = if rms > 0.01 {
-        (0.16 / rms).clamp(0.85, 1.60)
+        (0.18 / rms).clamp(0.85, 1.65)
     } else {
         1.0
     };
@@ -621,7 +622,7 @@ mod tests {
     }
 
     #[test]
-    fn wsola_stretch_150_preserves_duration_and_amplitude() {
+    fn wsola_stretch_170_preserves_duration_and_amplitude() {
         let sr = 24000u32;
         let len = sr as usize;
         let input: Vec<f32> = (0..len)
@@ -631,7 +632,7 @@ mod tests {
                     + 0.2 * (2.0 * std::f32::consts::PI * 380.0 * t).sin()
             })
             .collect();
-        let tempo = 1.50 / WARM_PITCH_FACTOR;
+        let tempo = 1.70 / WARM_PITCH_FACTOR;
         let mut out = wsola_stretch_frames(&input, 1, sr, tempo);
         shape_voice_tone(&mut out, 1, sr);
 
