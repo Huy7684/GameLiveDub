@@ -8,11 +8,7 @@
 
 ## Tính năng chính
 
-- **PP-OCRv6 AI nhúng sẵn offline (mặc định `Small`):** Nhận chữ trực tiếp trong bộ nhớ với mô hình ONNX thuần Rust (`pure-onnx-ocr`), tích hợp sẵn 3 chế độ chọn trực tiếp trong app:
-  - **`PP-OCRv6 Small` (mặc định):** Độ chính xác cao, 50 ngôn ngữ (Anh, Nhật, Trung, Hàn, Nga, Việt/Latin...).
-  - **`PP-OCRv6 Hybrid`:** Dò vùng chữ bằng `Tiny` + đọc chữ bằng `Small` (nhanh hơn mà vẫn giữ độ chuẩn & đủ 50 ngôn ngữ).
-  - **`PP-OCRv6 Tiny`:** Nhẹ và nhanh nhất cho CPU yếu (49 ngôn ngữ, tự dùng `Hybrid` nếu chọn tiếng Nhật).
-  - Kèm thêm tùy chọn **Windows OCR** (`Windows.Media.Ocr`), **Gemini Vision**, **OpenAI Vision**.
+- **PP-OCRv6 Small AI nhúng sẵn offline (mặc định):** Nhận chữ trực tiếp trong bộ nhớ với mô hình ONNX thuần Rust (`pure-onnx-ocr`), hỗ trợ **50 ngôn ngữ** chung 1 bộ model (Anh, Nhật, Trung, Hàn, Nga, Việt/Latin...); có thêm tùy chọn **Windows OCR** (`Windows.Media.Ocr`), **Gemini Vision**, **OpenAI Vision**.
 - **Tự nhận diện & khóa vùng phụ đề theo từng game:** Tự học vùng phụ đề sau 5 câu cùng vị trí (chịu được 1 dòng lạ xen kẽ), tự lọc HUD/logo/biển số góc màn hình, giữ khóa vùng riêng theo từng cửa sổ game khi Alt+Tab, kèm nút **Dò lại Sub** / **Reset mặc định**.
 - **Chụp màn hình GDI cắt vùng trực tiếp & tối ưu tốc độ:** Chụp đúng vùng cần quét, biên dịch tối ưu tốc độ (`opt-level = 3`), giãn nhịp thông minh khi màn hình trống để giảm tải CPU.
 - **Dịch & Lồng tiếng miễn phí 100% (`Google Translate` + `Google TTS` qua `rodio`):**

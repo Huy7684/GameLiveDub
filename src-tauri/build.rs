@@ -8,10 +8,6 @@ fn main() {
         "ppocrv6_small_det.yml",
         "ppocrv6_small_rec.onnx",
         "ppocrv6_small_rec.yml",
-        "ppocrv6_tiny_det.onnx",
-        "ppocrv6_tiny_det.yml",
-        "ppocrv6_tiny_rec.onnx",
-        "ppocrv6_tiny_rec.yml",
     ];
     if required.iter().all(|f| models_dir.join(f).is_file()) {
         println!("cargo::rustc-cfg=has_embedded_ppocr");

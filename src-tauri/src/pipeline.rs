@@ -286,13 +286,10 @@ impl PipelineManager {
     pub fn prewarm_ai_models(&self) {
         let cfg = self.cfg.read().clone();
         let client = self.client.clone();
-        if cfg.ocr_engine.starts_with("paddle_ocr")
-            && crate::ocr_paddle::is_available_for_lang(&cfg.source_lang)
-        {
-            let engine = cfg.ocr_engine.clone();
+        if cfg.ocr_engine == "paddle_ocr" && crate::ocr_paddle::is_available_for_lang(&cfg.source_lang) {
             let lang = cfg.source_lang.clone();
             tauri::async_runtime::spawn_blocking(move || {
-                crate::ocr_paddle::prewarm_for_engine(&engine, &lang);
+                crate::ocr_paddle::prewarm_for_lang(&lang);
             });
         }
         let key = cfg.ai_api_key.trim().to_string();

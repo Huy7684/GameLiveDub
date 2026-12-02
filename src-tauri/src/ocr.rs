@@ -1146,7 +1146,7 @@ pub async fn run_ocr(
                 run_local_ocr_blocking(rgba, width, height, cfg, scan_region, exclude_rects).await
             }
         },
-        "paddle_ocr" | "paddle_ocr_hybrid" | "paddle_ocr_tiny" => {
+        "paddle_ocr" => {
             run_local_ocr_blocking(rgba, width, height, cfg, scan_region, exclude_rects).await
         }
         _ => run_windows_ocr_blocking(rgba, width, height, cfg, scan_region, exclude_rects).await,
@@ -1167,18 +1167,11 @@ async fn run_local_ocr_blocking(
     exclude_rects: Vec<OcrRegion>,
 ) -> Result<OcrOutcome, String> {
     let lang = cfg.source_lang.clone();
-    let engine_name = cfg.ocr_engine.clone();
     let spatial = cfg.smart_subtitle_filter;
     let try_paddle = crate::ocr_paddle::is_available_for_lang(&lang);
     tokio::task::spawn_blocking(move || {
         if try_paddle {
-            if let Ok(lines) = crate::ocr_paddle::recognize_lines_for_engine(
-                &rgba,
-                width,
-                height,
-                &engine_name,
-                &lang,
-            ) {
+            if let Ok(lines) = crate::ocr_paddle::recognize_lines(&rgba, width, height, &lang) {
                 let kept = select_subtitle_lines_multi(
                     &lines,
                     &scan_region,
