@@ -152,7 +152,7 @@ impl Default for AppConfig {
             dubbing_enabled: true,
             tts_engine: "google_tts".into(),
             tts_volume: 90,
-            tts_speed: 1.70,
+            tts_speed: 1.85,
             interrupt_previous_tts: false,
             overlay: OverlayConfig::default(),
             game_profiles: HashMap::new(),

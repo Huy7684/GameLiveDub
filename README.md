@@ -14,7 +14,7 @@
 - **Tự nhận diện & khóa vùng phụ đề theo từng game:** Tự học vùng phụ đề sau 5 câu cùng vị trí (chịu được 1 dòng lạ xen kẽ), tự lọc HUD/logo/biển số góc màn hình, giữ khóa vùng riêng theo từng cửa sổ game khi Alt+Tab, kèm nút **Dò lại Sub** / **Reset mặc định**.
 - **Chụp màn hình GDI cắt vùng trực tiếp & chạy AI tối đa sức mạnh:** Chụp đúng vùng cần quét, biên dịch `opt-level = 3`, tận dụng toàn bộ luồng CPU ở mức ưu tiên bình thường.
 - **Dịch & Lồng tiếng miễn phí 100% (`Google Translate` + `Google TTS` qua `rodio`):**
-  - Tốc độ mặc định **`1.70x`** (thanh kéo `0.80x` – `2.20x`).
+  - Tốc độ mặc định **`1.85x`** (thanh kéo `0.80x` – `2.20x`).
   - Xử lý giọng **WSOLA (26ms)** giữ nguyên cao độ tự nhiên, hạ nhẹ tone ấm (`0.94x`) + cân bằng độ rõ phụ âm (`3.6 kHz`) để nghe nhanh vẫn rõ ràng dễ chịu, cắt khoảng lặng đầu/cuối và giới hạn hàng đợi tránh trễ nhịp game.
   - Hỗ trợ thêm **Gemini / OpenAI / Groq / Ollama** và ngữ cảnh/từ điển riêng (`Glossary`).
 - **Audio Loopback (`cpal` WASAPI):** Bắt thẳng âm thanh game, ngắt câu thông minh (VAD), chống vọng lặp (**Echo Gate**), hỗ trợ Groq Whisper / OpenAI Whisper / Gemini Audio / Google Speech.
