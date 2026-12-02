@@ -221,6 +221,7 @@ pub struct PipelineManager {
     ocr_reset: Arc<AtomicBool>,
     target_hwnd: Arc<AtomicU64>,
     dedup: Arc<Mutex<RecentTextDeduplicator>>,
+    overlay_capsule_rect: Arc<Mutex<Option<OcrRegion>>>,
 }
 
 impl PipelineManager {
@@ -243,7 +244,12 @@ impl PipelineManager {
             ocr_reset: Arc::new(AtomicBool::new(false)),
             target_hwnd: Arc::new(AtomicU64::new(0)),
             dedup: Arc::new(Mutex::new(RecentTextDeduplicator::new(0.85, 6.0, 14))),
+            overlay_capsule_rect: Arc::new(Mutex::new(None)),
         }
+    }
+
+    pub fn set_overlay_capsule_rect(&self, rect: Option<OcrRegion>) {
+        *self.overlay_capsule_rect.lock() = rect.filter(|r| r.width >= 10 && r.height >= 10);
     }
 
     pub fn set_target_hwnd(&self, hwnd: u64) {
@@ -400,11 +406,12 @@ impl PipelineManager {
         let dedup = self.dedup.clone();
         let translator = self.translator.clone();
         let tts = self.tts.clone();
+        let overlay_capsule_rect = self.overlay_capsule_rect.clone();
 
         tauri::async_runtime::spawn(async move {
             let mut win_states: HashMap<u64, WindowScanState> = HashMap::new();
             let mut was_focus_paused = false;
-            let mut pending_stable: Option<(String, Instant)> = None;
+            let mut empty_recheck_at: Option<Instant> = None;
             let mut last_full_ocr_at: Option<Instant> = None;
             let emit_guard = Arc::new(RealtimeEmitGuard::new());
 
@@ -415,7 +422,7 @@ impl PipelineManager {
 
                 if ocr_reset.swap(false, Ordering::Relaxed) {
                     win_states.clear();
-                    pending_stable = None;
+                    empty_recheck_at = None;
                     last_full_ocr_at = None;
                 }
 
@@ -485,7 +492,7 @@ impl PipelineManager {
                         || last_full_ocr_at
                             .map_or(true, |t| t.elapsed() >= Duration::from_millis(130));
                     if full_scan_cooldown_ok {
-                        let exclude_rects = collect_self_ui_rects(&app);
+                        let exclude_rects = collect_self_ui_rects(&app, &overlay_capsule_rect);
                         let cap_region = region.clone();
                         let cap_res = tokio::task::spawn_blocking(move || ocr::capture_region_rgba(&cap_region)).await;
 
@@ -505,13 +512,15 @@ impl PipelineManager {
                                     }
                                 };
 
+                                let recheck_due = empty_recheck_at.is_some_and(|at| Instant::now() >= at);
                                 let changed = if is_probe {
                                     diff >= cfg.ocr_diff_threshold.max(4.5) || row_diff >= 8.5
                                 } else {
-                                    diff >= cfg.ocr_diff_threshold || row_diff >= 5.5
+                                    recheck_due || diff >= cfg.ocr_diff_threshold || row_diff >= 5.5
                                 };
 
                                 if changed {
+                                    empty_recheck_at = None;
                                     {
                                         let ws = win_states.entry(state_key).or_insert_with(WindowScanState::new);
                                         if is_probe {
@@ -543,97 +552,45 @@ impl PipelineManager {
                                                     }
                                                 }
                                             }
-                                            // Zero-delay dispatch: fire immediately whenever sentence ends in punctuation
-                                            // OR has >= 2 words; only hold 1-word unpunctuated fragments briefly (max 110ms).
-                                            let norm_now = normalize_text(&outcome.text);
-                                            let ends_complete = norm_now.ends_with(['.', '!', '?', '…', '。', '！', '？']);
-                                            let word_cnt = norm_now.split_whitespace().count();
-                                            let ready_to_translate = if ends_complete || word_cnt >= 2 {
-                                                pending_stable = None;
-                                                Some(norm_now)
-                                            } else if let Some((prev_pending, first_seen)) = &pending_stable {
-                                                let sim = text_similarity(&norm_now, prev_pending);
-                                                let grew = norm_now.chars().count() > prev_pending.chars().count() + 1
-                                                    && sim >= 0.50;
-                                                if grew && first_seen.elapsed() < Duration::from_millis(110) {
-                                                    pending_stable = Some((norm_now, *first_seen));
-                                                    None
-                                                } else {
-                                                    pending_stable = None;
-                                                    Some(norm_now)
-                                                }
-                                            } else {
-                                                pending_stable = Some((norm_now, Instant::now()));
-                                                None
-                                            };
-
-                                            if let Some(ready_text) = ready_to_translate {
-                                                if let Some(delta_text) =
-                                                    extract_dedup_delta(&dedup, &cfg, &ready_text)
-                                                {
-                                                    let my_seq = emit_guard
-                                                        .latest_ocr_seq
-                                                        .fetch_add(1, Ordering::SeqCst)
-                                                        + 1;
-                                                    let app_c = app.clone();
-                                                    let client_c = client.clone();
-                                                    let translator_c = translator.clone();
-                                                    let tts_c = tts.clone();
-                                                    let cfg_c = cfg.clone();
-                                                    let guard_c = emit_guard.clone();
-                                                    tauri::async_runtime::spawn(async move {
-                                                        translate_and_emit(
-                                                            &app_c,
-                                                            &client_c,
-                                                            &translator_c,
-                                                            &tts_c,
-                                                            &cfg_c,
-                                                            delta_text,
-                                                            "OCR",
-                                                            t0,
-                                                            ocr_ms,
-                                                            Some((&guard_c, my_seq)),
-                                                        )
-                                                        .await;
-                                                    });
-                                                }
+                                            // Immediate dispatch: never hold lines in pending_stable where static
+                                            // frames could miss flushing; RecentTextDeduplicator handles extensions/fixes.
+                                            let ready_text = normalize_text(&outcome.text);
+                                            if let Some(delta_text) =
+                                                extract_dedup_delta(&dedup, &cfg, &ready_text)
+                                            {
+                                                let my_seq = emit_guard
+                                                    .latest_ocr_seq
+                                                    .fetch_add(1, Ordering::SeqCst)
+                                                    + 1;
+                                                let app_c = app.clone();
+                                                let client_c = client.clone();
+                                                let translator_c = translator.clone();
+                                                let tts_c = tts.clone();
+                                                let cfg_c = cfg.clone();
+                                                let guard_c = emit_guard.clone();
+                                                tauri::async_runtime::spawn(async move {
+                                                    translate_and_emit(
+                                                        &app_c,
+                                                        &client_c,
+                                                        &translator_c,
+                                                        &tts_c,
+                                                        &cfg_c,
+                                                        delta_text,
+                                                        "OCR",
+                                                        t0,
+                                                        ocr_ms,
+                                                        Some((&guard_c, my_seq)),
+                                                    )
+                                                    .await;
+                                                });
                                             }
                                         }
                                         Ok(_) => {
-                                            let ocr_ms = t0.elapsed().as_millis() as u64;
                                             dedup.lock().note_empty_frame();
-                                            if let Some((leftover, seen_at)) = pending_stable.take() {
-                                                if seen_at.elapsed() < Duration::from_millis(450) {
-                                                    if let Some(delta_text) =
-                                                        extract_dedup_delta(&dedup, &cfg, &leftover)
-                                                    {
-                                                        let my_seq = emit_guard
-                                                            .latest_ocr_seq
-                                                            .fetch_add(1, Ordering::SeqCst)
-                                                            + 1;
-                                                        let app_c = app.clone();
-                                                        let client_c = client.clone();
-                                                        let translator_c = translator.clone();
-                                                        let tts_c = tts.clone();
-                                                        let cfg_c = cfg.clone();
-                                                        let guard_c = emit_guard.clone();
-                                                        tauri::async_runtime::spawn(async move {
-                                                            translate_and_emit(
-                                                                &app_c,
-                                                                &client_c,
-                                                                &translator_c,
-                                                                &tts_c,
-                                                                &cfg_c,
-                                                                delta_text,
-                                                                "OCR",
-                                                                t0,
-                                                                ocr_ms,
-                                                                Some((&guard_c, my_seq)),
-                                                            )
-                                                            .await;
-                                                        });
-                                                    }
-                                                }
+                                            // If a subtitle just began fading in and OCR returned empty, schedule one
+                                            // confirmation recheck 130ms later so subtle fade-ins are never skipped.
+                                            if !recheck_due && !is_probe && (diff >= 1.8 || row_diff >= 3.5) {
+                                                empty_recheck_at = Some(Instant::now() + Duration::from_millis(130));
                                             }
                                         }
                                         Err(err) => {
@@ -716,19 +673,27 @@ impl PipelineManager {
     }
 }
 
-fn collect_self_ui_rects(app: &AppHandle) -> Vec<crate::config::OcrRegion> {
+fn collect_self_ui_rects(
+    app: &AppHandle,
+    overlay_capsule_rect: &Arc<Mutex<Option<OcrRegion>>>,
+) -> Vec<crate::config::OcrRegion> {
     let mut rects = Vec::new();
-    for label in ["main", "overlay"] {
-        if let Some(w) = app.get_webview_window(label) {
-            if w.is_visible().unwrap_or(false) && !w.is_minimized().unwrap_or(false) {
-                if let (Ok(pos), Ok(size)) = (w.outer_position(), w.outer_size()) {
-                    rects.push(crate::config::OcrRegion {
-                        left: pos.x,
-                        top: pos.y,
-                        width: size.width,
-                        height: size.height,
-                    });
-                }
+    if let Some(w) = app.get_webview_window("main") {
+        if w.is_visible().unwrap_or(false) && !w.is_minimized().unwrap_or(false) {
+            if let (Ok(pos), Ok(size)) = (w.outer_position(), w.outer_size()) {
+                rects.push(crate::config::OcrRegion {
+                    left: pos.x,
+                    top: pos.y,
+                    width: size.width,
+                    height: size.height,
+                });
+            }
+        }
+    }
+    if let Some(ov) = app.get_webview_window("overlay") {
+        if ov.is_visible().unwrap_or(false) && !ov.is_minimized().unwrap_or(false) {
+            if let Some(cap) = overlay_capsule_rect.lock().clone() {
+                rects.push(cap);
             }
         }
     }

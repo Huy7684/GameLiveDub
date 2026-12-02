@@ -65,7 +65,7 @@ mod imp {
             .rec_model_bytes(rec_bytes.to_vec())
             .rec_config_yaml(rec_yml)
             .det_postprocess_from_model_config(true)
-            .det_limit_side_len(768)
+            .det_limit_side_len(672)
             .det_threshold(0.18)
             .det_box_threshold(0.32)
             .rec_crop_mode(RecCropMode::AxisAligned)

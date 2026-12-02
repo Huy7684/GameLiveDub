@@ -146,9 +146,9 @@ impl TtsEngine {
                         }
                         let queued = sink.len();
                         let effective_speed = if !interrupt && queued >= 2 {
-                            (speed * 1.15).clamp(0.75, 2.35)
+                            (speed * 1.22).clamp(0.75, 2.40)
                         } else if !interrupt && queued == 1 {
-                            (speed * 1.07).clamp(0.75, 2.30)
+                            (speed * 1.10).clamp(0.75, 2.32)
                         } else {
                             speed.clamp(0.75, 2.20)
                         };
@@ -241,7 +241,7 @@ impl TtsEngine {
             g
         } else {
             if self.pending_sentences.load(Ordering::Relaxed) >= 2
-                || self.sink_depth.load(Ordering::Relaxed) >= 4
+                || self.sink_depth.load(Ordering::Relaxed) >= 6
             {
                 return;
             }
@@ -361,7 +361,7 @@ async fn speak_with_shared(
     player_tx: &Sender<PlayerCmd>,
     cache: &Mp3Cache,
 ) -> Result<(), String> {
-    let chunks = split_tts_chunks_fast_first(text, 36, 125);
+    let chunks = split_tts_chunks_fast_first(text, 44, 180);
     if chunks.is_empty() {
         return Ok(());
     }

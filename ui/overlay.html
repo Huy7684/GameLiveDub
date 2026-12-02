@@ -175,6 +175,33 @@
     let hasActiveSub = false;
     let bgAlpha = 0.68;
 
+    async function reportCapsuleRect() {
+      try {
+        if (capsule.style.opacity === "0" || (locked && !hasActiveSub)) {
+          await invoke("set_overlay_capsule_rect", { rect: null });
+          return;
+        }
+        const r = capsule.getBoundingClientRect();
+        if (r.width < 10 || r.height < 10) {
+          await invoke("set_overlay_capsule_rect", { rect: null });
+          return;
+        }
+        const [pos, scale] = await Promise.all([
+          win.outerPosition(),
+          win.scaleFactor().catch(() => window.devicePixelRatio || 1),
+        ]);
+        const s = Number(scale) || window.devicePixelRatio || 1;
+        await invoke("set_overlay_capsule_rect", {
+          rect: {
+            left: Math.round(pos.x + r.left * s),
+            top: Math.round(pos.y + r.top * s),
+            width: Math.round(r.width * s),
+            height: Math.round(r.height * s),
+          },
+        });
+      } catch {}
+    }
+
     function showIdleState() {
       hasActiveSub = false;
       clearTimeout(hideTimer);
@@ -185,6 +212,7 @@
         idleHint.style.display = "none";
         capsule.style.opacity = "0";
         capsule.style.transform = "scale(0.96) translateY(4px)";
+        invoke("set_overlay_capsule_rect", { rect: null }).catch(() => {});
         windowHideTimer = setTimeout(() => {
           if (locked && !hasActiveSub) {
             invoke("hide_overlay_window").catch(() => {});
@@ -195,6 +223,7 @@
         idleHint.style.display = "flex";
         capsule.style.opacity = "1";
         capsule.style.transform = "scale(1) translateY(0)";
+        requestAnimationFrame(() => reportCapsuleRect());
       }
     }
 
@@ -251,6 +280,7 @@
       capsule.classList.remove("pop");
       void capsule.offsetWidth;
       capsule.classList.add("pop");
+      requestAnimationFrame(() => reportCapsuleRect());
 
       clearTimeout(hideTimer);
       hideTimer = setTimeout(() => {
@@ -325,7 +355,8 @@
         dragReady = false;
         const fx = Math.round(startWinX + (e.screenX - startScreenX) * dragScale);
         const fy = Math.round(startWinY + (e.screenY - startScreenY) * dragScale);
-        invoke("overlay_moved", { x: fx, y: fy }).catch(() => {});
+        await invoke("overlay_moved", { x: fx, y: fy }).catch(() => {});
+        reportCapsuleRect();
       }
     }
 

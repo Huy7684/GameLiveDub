@@ -48,10 +48,16 @@ fn center_overlay_for_monitor(app: &AppHandle, cfg: &mut AppConfig) {
 }
 
 #[tauri::command]
-fn hide_overlay_window(app: AppHandle) {
+fn hide_overlay_window(app: AppHandle, state: State<'_, AppState>) {
+    state.pipeline.set_overlay_capsule_rect(None);
     if let Some(ov) = app.get_webview_window("overlay") {
         let _ = ov.hide();
     }
+}
+
+#[tauri::command]
+fn set_overlay_capsule_rect(state: State<'_, AppState>, rect: Option<OcrRegion>) {
+    state.pipeline.set_overlay_capsule_rect(rect);
 }
 
 fn sync_overlay_window(app: &AppHandle, cfg: &AppConfig, apply_position: bool) {
@@ -668,6 +674,7 @@ pub fn run() {
             reset_all_settings,
             preview_overlay,
             hide_overlay_window,
+            set_overlay_capsule_rect,
             test_voice_and_overlay,
             check_latest_release,
             open_releases_page,
