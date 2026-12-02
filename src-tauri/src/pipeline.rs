@@ -433,6 +433,7 @@ impl PipelineManager {
             let mut win_states: HashMap<u64, WindowScanState> = HashMap::new();
             let mut was_focus_paused = false;
             let mut empty_recheck_at: Option<Instant> = None;
+            let mut empty_retry_left: u8 = 0;
             let mut last_full_ocr_at: Option<Instant> = None;
             let mut last_paddle_done_at: Option<Instant> = None;
             let emit_guard = Arc::new(RealtimeEmitGuard::new());
@@ -445,6 +446,7 @@ impl PipelineManager {
                 if ocr_reset.swap(false, Ordering::Relaxed) {
                     win_states.clear();
                     empty_recheck_at = None;
+                    empty_retry_left = 0;
                     last_full_ocr_at = None;
                     last_paddle_done_at = None;
                 }
@@ -601,6 +603,19 @@ impl PipelineManager {
                                             // Immediate dispatch: never hold lines in pending_stable where static
                                             // frames could miss flushing; RecentTextDeduplicator handles extensions/fixes.
                                             let ready_text = normalize_text(&outcome.text);
+                                            if !recheck_due
+                                                && !is_probe
+                                                && ready_text
+                                                    .chars()
+                                                    .next()
+                                                    .is_some_and(|c| c.is_ascii_lowercase())
+                                            {
+                                                empty_retry_left = 0;
+                                                empty_recheck_at =
+                                                    Some(Instant::now() + Duration::from_millis(140));
+                                            } else {
+                                                empty_retry_left = 0;
+                                            }
                                             if let Some(delta_text) =
                                                 extract_dedup_delta(&dedup, &cfg, &ready_text)
                                             {
@@ -633,10 +648,16 @@ impl PipelineManager {
                                         }
                                         Ok(_) => {
                                             dedup.lock().note_empty_frame();
-                                            // If a subtitle just began fading in and OCR returned empty, schedule one
-                                            // confirmation recheck 130ms later so subtle fade-ins are never skipped.
-                                            if !recheck_due && !is_probe && (diff >= 1.8 || row_diff >= 3.5) {
-                                                empty_recheck_at = Some(Instant::now() + Duration::from_millis(130));
+                                            // If a subtitle just began fading in or glared on frame 1 and OCR returned empty,
+                                            // run up to 2 follow-up confirmation checks (+110ms, +240ms) before settling.
+                                            if !is_probe {
+                                                if !recheck_due && (diff >= 1.8 || row_diff >= 3.5) {
+                                                    empty_retry_left = 2;
+                                                    empty_recheck_at = Some(Instant::now() + Duration::from_millis(110));
+                                                } else if recheck_due && empty_retry_left > 0 {
+                                                    empty_retry_left -= 1;
+                                                    empty_recheck_at = Some(Instant::now() + Duration::from_millis(240));
+                                                }
                                             }
                                         }
                                         Err(err) => {

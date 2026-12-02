@@ -528,11 +528,11 @@ pub fn fit_region_around_kept_lines(scan_region: &OcrRegion, kept: &[&OcrLineBox
         .iter()
         .map(|l| l.y + l.height)
         .fold(0.0f32, f32::max);
-    let pad_top = 80.0f32;
-    let pad_bottom = 68.0f32;
+    let pad_top = 110.0f32;
+    let pad_bottom = 72.0f32;
     let rel_top = (min_y - pad_top).max(0.0) as u32;
     let rel_bottom = (max_y + pad_bottom).min(scan_region.height as f32) as u32;
-    let mut height = rel_bottom.saturating_sub(rel_top).max(220).min(scan_region.height);
+    let mut height = rel_bottom.saturating_sub(rel_top).max(260).min(scan_region.height);
     let adjusted_top = if rel_top + height > scan_region.height {
         scan_region.height.saturating_sub(height)
     } else {
@@ -1084,7 +1084,7 @@ pub fn extract_outlined_subtitle_rgba(rgba: &[u8], width: u32, height: u32) -> V
         lumas[i] = ((px[0] as u32 * 77 + px[1] as u32 * 150 + px[2] as u32 * 29) >> 8) as u8;
     }
 
-    const R: usize = 5;
+    const R: usize = 6;
     let mut hmin = vec![255u8; pixel_cnt];
     for y in 0..h {
         let row = y * w;
@@ -1111,8 +1111,8 @@ pub fn extract_outlined_subtitle_rgba(rgba: &[u8], width: u32, height: u32) -> V
             let l = lumas[idx];
             let d = idx * 4;
             let is_yellow_sub =
-                rgba[d] >= 188 && rgba[d + 1] >= 156 && rgba[d + 2] <= 135 && l >= 156;
-            if l < 186 && !is_yellow_sub {
+                rgba[d] >= 175 && rgba[d + 1] >= 145 && rgba[d + 2] <= 135 && l >= 145;
+            if l < 168 && !is_yellow_sub {
                 continue;
             }
             let mut local_min = 255u8;
@@ -1123,8 +1123,12 @@ pub fn extract_outlined_subtitle_rgba(rgba: &[u8], width: u32, height: u32) -> V
                 }
             }
             let contrast = l.saturating_sub(local_min);
-            if local_min <= 105 && contrast >= 90 {
-                let base_l = if is_yellow_sub { 156.0 } else { 186.0 };
+            // Catch both crisp dark outlines (<=142, contrast >=68) and bright white cores
+            // over bright floors with semi-transparent drop shadows (<=155, contrast >=55).
+            let outlined_hit = (local_min <= 142 && contrast >= 68)
+                || (l >= 215 && local_min <= 155 && contrast >= 55);
+            if outlined_hit {
+                let base_l = if is_yellow_sub { 145.0 } else { 168.0 };
                 let t = ((l as f32 - base_l) / (230.0 - base_l).max(1.0)).clamp(0.0, 1.0);
                 let ink = ((1.0 - t) * 165.0).round() as u8;
                 out[d] = ink;
@@ -1522,9 +1526,9 @@ async fn run_local_ocr_blocking(
                 // - If raw PP-OCR AI missed the line completely (`best_text.is_empty()`), check for ink
                 //   and confirm words via lightweight Windows OCR (~15ms) first so empty terrain costs
                 //   zero heavy AI passes while any hidden subtitle gets rescued by PP-OCR AI / Windows OCR.
-                let try_empty_rescue = best_text.is_empty() && height <= 420;
+                let try_empty_rescue = best_text.is_empty() && height <= 540;
                 let try_repair_rescue = !best_text.is_empty()
-                    && height <= 420
+                    && height <= 540
                     && (raw_suspicious || raw_starts_lower || best_score < 28);
 
                 if try_empty_rescue || try_repair_rescue {
@@ -1536,34 +1540,57 @@ async fn run_local_ocr_blocking(
 
                     let allow_paddle_outline = if try_repair_rescue {
                         true
-                    } else if has_subtitle_ink_band(&outlined, width, height) {
-                        if let Ok(win_lines) = windows_ocr_lines(
-                            outlined.clone(),
-                            width,
-                            height,
-                            outline_lang.to_string(),
-                        ) {
-                            let win_kept = select_subtitle_lines_multi(
-                                &win_lines,
-                                &scan_region,
-                                spatial,
-                                &exclude_rects,
-                            );
-                            let wt = join_ocr_lines(win_kept.iter().copied());
-                            if !wt.trim().is_empty() {
-                                gate_score = ocr_readability_score(&wt);
-                                gate_y_range = kept_norm_y_range(&win_kept, height);
-                                gate_text = wt;
-                                true
-                            } else {
-                                false
-                            }
-                        } else {
-                            // If Windows OCR pack is missing (e.g. CJK without lang pack), run PP-OCR AI directly
-                            true
-                        }
                     } else {
-                        false
+                        let mut found_gate = false;
+                        if has_subtitle_ink_band(&outlined, width, height) {
+                            if let Ok(win_lines) = windows_ocr_lines(
+                                outlined.clone(),
+                                width,
+                                height,
+                                outline_lang.to_string(),
+                            ) {
+                                let win_kept = select_subtitle_lines_multi(
+                                    &win_lines,
+                                    &scan_region,
+                                    spatial,
+                                    &exclude_rects,
+                                );
+                                let wt = join_ocr_lines(win_kept.iter().copied());
+                                if !wt.trim().is_empty() {
+                                    gate_score = ocr_readability_score(&wt);
+                                    gate_y_range = kept_norm_y_range(&win_kept, height);
+                                    gate_text = wt;
+                                    found_gate = true;
+                                }
+                            } else {
+                                // Windows OCR pack missing (e.g. CJK without lang pack) -> let PP-OCR AI read outlined directly
+                                found_gate = true;
+                            }
+                        }
+                        // Second safety net: if semi-transparent/faint subtitles on bright floors still
+                        // slipped past outline threshold, check raw Windows OCR (~15ms) before giving up.
+                        if !found_gate {
+                            if let Ok(raw_win_lines) = windows_ocr_lines(
+                                rgba.clone(),
+                                width,
+                                height,
+                                outline_lang.to_string(),
+                            ) {
+                                let win_kept = select_subtitle_lines_multi(
+                                    &raw_win_lines,
+                                    &scan_region,
+                                    spatial,
+                                    &exclude_rects,
+                                );
+                                let wt = join_ocr_lines(win_kept.iter().copied());
+                                if !wt.trim().is_empty() {
+                                    gate_score = ocr_readability_score(&wt);
+                                    gate_y_range = kept_norm_y_range(&win_kept, height);
+                                    gate_text = wt;
+                                }
+                            }
+                        }
+                        found_gate
                     };
 
                     if allow_paddle_outline {
