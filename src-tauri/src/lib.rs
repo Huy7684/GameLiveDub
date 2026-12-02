@@ -35,6 +35,18 @@ struct AutoDetectResult {
     sample_text: String,
 }
 
+fn center_overlay_for_monitor(app: &AppHandle, cfg: &mut AppConfig) {
+    if let Ok(Some(mon)) = app.primary_monitor() {
+        let w = cfg.overlay.width.clamp(380, 2200) as i32;
+        let mx = mon.position().x;
+        let my = mon.position().y;
+        let mw = mon.size().width as i32;
+        let mh = mon.size().height as i32;
+        cfg.overlay.x = mx + ((mw - w) / 2).max(0);
+        cfg.overlay.y = my + (mh - 260 - (mh / 14)).max(0);
+    }
+}
+
 fn sync_overlay_window(app: &AppHandle, cfg: &AppConfig, apply_position: bool) {
     if let Some(ov) = app.get_webview_window("overlay") {
         let _ = ov.set_content_protected(false);
@@ -381,7 +393,8 @@ fn reset_all_settings(app: AppHandle, state: State<'_, AppState>) -> AppConfig {
     wipe_persisted_data();
     state.pipeline.set_target_hwnd(0);
     state.pipeline.reset_ocr_diff();
-    let fresh = AppConfig::default();
+    let mut fresh = AppConfig::default();
+    center_overlay_for_monitor(&app, &mut fresh);
     *state.pipeline.cfg.write() = fresh.clone();
     sync_overlay_window(&app, &fresh, true);
     let _ = app.emit("target-process-updated", "");
@@ -529,7 +542,10 @@ pub fn run() {
         })
         .setup(move |app| {
             let handle = app.handle().clone();
-            sync_overlay_window(&handle, &loaded_cfg, true);
+            let mut init_cfg = loaded_cfg.clone();
+            center_overlay_for_monitor(&handle, &mut init_cfg);
+            *pipeline.cfg.write() = init_cfg.clone();
+            sync_overlay_window(&handle, &init_cfg, true);
 
             // System Tray
             let show_item = MenuItem::with_id(app, "show", "Mở GameLiveDub", true, None::<&str>)?;
