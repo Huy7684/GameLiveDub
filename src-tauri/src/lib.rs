@@ -253,7 +253,7 @@ async fn apply_auto_detect_for_target(
     let scan_band = window_focus::subtitle_scan_band(&target.rect);
     let lang = cfg.source_lang.clone();
     let use_paddle =
-        cfg.ocr_engine == "paddle_ocr" && crate::ocr_paddle::is_available_for_lang(&lang);
+        cfg.ocr_engine != "windows_ocr" && crate::ocr_paddle::is_available_for_lang(&lang);
     let exclude_ui = visible_ui_rects(app);
 
     let probe_band = scan_band.clone();

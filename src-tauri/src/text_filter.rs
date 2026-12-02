@@ -169,6 +169,55 @@ pub fn word_overlap_similarity(a: &str, b: &str) -> f32 {
     }
 }
 
+/// Detects when a shorter OCR fragment is actually a clipped/degraded re-read of a longer
+/// active subtitle (e.g. `"operate you under the influen"` right after `"You should not be operating this vehicle while under the influence."`).
+fn is_degraded_subset_of(short: &str, long: &str) -> bool {
+    let tokenize = |s: &str| -> Vec<String> {
+        s.split_whitespace()
+            .map(|w| {
+                w.trim_matches(|c: char| !c.is_alphanumeric())
+                    .to_ascii_lowercase()
+            })
+            .filter(|w| !w.is_empty())
+            .collect()
+    };
+    let ws = tokenize(short);
+    let wl = tokenize(long);
+    if ws.len() < 2 || wl.len() <= ws.len() {
+        return false;
+    }
+
+    let mut matched = 0usize;
+    let mut strong_matched = 0usize;
+    let mut used = vec![false; wl.len()];
+    for sw in &ws {
+        let found = wl.iter().enumerate().position(|(idx, lw)| {
+            if used[idx] {
+                return false;
+            }
+            if lw == sw {
+                return true;
+            }
+            // Match truncated word stems like "influen" vs "influence" or "whi" vs "while"
+            let s_chars = sw.chars().count();
+            let l_chars = lw.chars().count();
+            if s_chars >= 3 && l_chars >= 4 && (lw.starts_with(sw.as_str()) || sw.starts_with(lw.as_str())) {
+                return true;
+            }
+            false
+        });
+        if let Some(idx) = found {
+            used[idx] = true;
+            matched += 1;
+            if sw.chars().count() >= 4 {
+                strong_matched += 1;
+            }
+        }
+    }
+
+    matched >= 2 && strong_matched >= 1 && (matched * 2 >= ws.len())
+}
+
 /// If a multi-line dialogue log scrolled (meaning the end of `prev` matches the start of `curr`
 /// and `prev` had earlier words before the overlap), returns only the newly scrolled tail.
 /// When a single sentence simply grows longer in place (`curr` starts with `prev`), returns `None`
@@ -258,6 +307,13 @@ impl RecentTextDeduplicator {
                 let grew_longer = cleaned_chars > prev.chars().count() + 3;
                 let cleaner_upgrade =
                     quality > *prev_q + 5 && cleaned_chars + 2 >= prev.chars().count();
+                let degraded_subset = now.duration_since(*ts) <= Duration::from_secs(4)
+                    && cleaned_chars + 4 < prev.chars().count()
+                    && quality <= *prev_q + 2
+                    && is_degraded_subset_of(&cleaned, prev);
+                if degraded_subset {
+                    return None;
+                }
                 if !grew_longer
                     && !cleaner_upgrade
                     && (text_similarity(&cleaned, prev) >= self.threshold
@@ -362,5 +418,28 @@ mod tests {
         );
         assert!(d.accept_or_extract_delta_with_quality("To consume plants medicinal", 70).is_none());
         assert!(d.accept_or_extract_delta_with_quality("plants. To consume medicinal", 70).is_none());
+    }
+
+    #[test]
+    fn dedup_blocks_chopped_partial_overwrites_of_complete_line() {
+        let mut d = RecentTextDeduplicator::new(0.85, 6.0, 14);
+        let full = "You should not be operating this vehicle while under the influence.";
+        assert_eq!(
+            d.accept_or_extract_delta_with_quality(full, 65).as_deref(),
+            Some(full)
+        );
+        // Degraded partial subset read right after must be suppressed
+        assert!(d
+            .accept_or_extract_delta_with_quality("operate you under the influen", 40)
+            .is_none());
+        assert!(d
+            .accept_or_extract_delta_with_quality("sh vehicle while under", 35)
+            .is_none());
+        // Genuine distinct next short sentence must still pass through immediately
+        assert_eq!(
+            d.accept_or_extract_delta_with_quality("Watch out!", 50)
+                .as_deref(),
+            Some("Watch out!")
+        );
     }
 }

@@ -1435,18 +1435,67 @@ async fn run_local_ocr_blocking(
                     spatial,
                     &exclude_rects,
                 );
-                let norm_y_range = kept_norm_y_range(&kept, height);
-                let text = join_ocr_lines(kept.iter().copied());
+                let mut best_y_range = kept_norm_y_range(&kept, height);
+                let mut best_text = join_ocr_lines(kept.iter().copied());
+                let mut best_score = ocr_readability_score(&best_text);
+                let raw_starts_lower = best_text
+                    .chars()
+                    .next()
+                    .is_some_and(|c| c.is_ascii_lowercase());
+                let raw_suspicious = has_suspicious_ocr_artifacts(&best_text);
+                let auto_ascii = (lang == "auto" || lang.is_empty())
+                    && best_text.is_ascii()
+                    && best_text.chars().filter(|c| c.is_ascii_alphabetic()).count() >= 5;
+
+                // On bright sunlit terrain (concrete/sky/snow), thin dark borders around white text
+                // can fade into the background. Isolate dark-outlined subtitle glyphs onto pure white
+                // and let PP-OCR AI re-read the clean high-contrast strip when raw output looks empty,
+                // left-clipped (lowercase start), or glitchy.
+                let needs_outline_ai_rescue = (best_text.is_empty() && height <= 360)
+                    || (!best_text.is_empty()
+                        && height <= 420
+                        && (raw_suspicious || raw_starts_lower || best_score < 28));
+
+                if needs_outline_ai_rescue {
+                    let outlined = extract_outlined_subtitle_rgba(&rgba, width, height);
+                    let outline_lang = if auto_ascii { "en" } else { lang.as_str() };
+                    if let Ok(out_lines) =
+                        crate::ocr_paddle::recognize_lines(&outlined, width, height, outline_lang)
+                    {
+                        let out_kept = select_subtitle_lines_multi(
+                            &out_lines,
+                            &scan_region,
+                            spatial,
+                            &exclude_rects,
+                        );
+                        let out_text = join_ocr_lines(out_kept.iter().copied());
+                        if !out_text.is_empty() {
+                            let out_score = ocr_readability_score(&out_text);
+                            let out_starts_upper = out_text
+                                .chars()
+                                .next()
+                                .is_some_and(|c| c.is_ascii_uppercase());
+                            let fixed_left_clip = raw_starts_lower
+                                && out_starts_upper
+                                && out_text.chars().count() >= best_text.chars().count();
+                            let cleaner_read = !has_suspicious_ocr_artifacts(&out_text)
+                                && (out_score > best_score + 2
+                                    || (raw_suspicious && out_score >= best_score));
+                            if best_text.is_empty() || fixed_left_clip || cleaner_read {
+                                best_text = out_text;
+                                best_score = out_score;
+                                best_y_range = kept_norm_y_range(&out_kept, height).or(best_y_range);
+                            }
+                        }
+                    }
+                }
 
                 // Tight-crop refinement: ONLY when PP-OCR sees actual glitches, very weak text,
                 // or English text under "auto" (CJK) mode; skip on clean reads so OCR stays fast.
-                if !kept.is_empty() && !text.is_empty() {
+                if !kept.is_empty() && !best_text.is_empty() {
                     let avg_h = kept.iter().map(|l| l.height).sum::<f32>() / (kept.len() as f32);
-                    let suspicious = has_suspicious_ocr_artifacts(&text);
-                    let low_score = ocr_readability_score(&text) < 16;
-                    let auto_ascii = (lang == "auto" || lang.is_empty())
-                        && text.is_ascii()
-                        && text.chars().filter(|c| c.is_ascii_alphabetic()).count() >= 5;
+                    let suspicious = has_suspicious_ocr_artifacts(&best_text);
+                    let low_score = best_score < 16;
 
                     if suspicious || low_score || auto_ascii {
                         let min_x = kept.iter().map(|l| l.x).fold(f32::INFINITY, f32::min);
@@ -1480,9 +1529,6 @@ async fn run_local_ocr_blocking(
                         if let Some((uw, uh, crop_rgba)) =
                             crop_and_upscale_sharpen_rgba(&rgba, width, height, cx, cy, cw, ch, scale)
                         {
-                            let mut best_text = text.clone();
-                            let mut best_score = ocr_readability_score(&best_text);
-
                             if auto_ascii {
                                 if let Ok(en_lines) =
                                     crate::ocr_paddle::recognize_lines(&crop_rgba, uw, uh, "en")
@@ -1531,14 +1577,14 @@ async fn run_local_ocr_blocking(
 
                             return Ok(OcrOutcome {
                                 text: best_text,
-                                norm_y_range,
+                                norm_y_range: best_y_range,
                             });
                         }
                     }
                 }
                 return Ok(OcrOutcome {
-                    text,
-                    norm_y_range,
+                    text: best_text,
+                    norm_y_range: best_y_range,
                 });
             }
         }

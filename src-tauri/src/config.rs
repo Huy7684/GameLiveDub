@@ -126,7 +126,7 @@ impl Default for AppConfig {
             source_lang: "en".into(),
             target_lang: "vi".into(),
             capture_mode: "screen_ocr".into(),
-            ocr_engine: "windows_ocr".into(),
+            ocr_engine: "paddle_ocr".into(),
             ocr_interval_ms: 45,
             ocr_diff_threshold: 3.2,
             ocr_region: OcrRegion::default(),

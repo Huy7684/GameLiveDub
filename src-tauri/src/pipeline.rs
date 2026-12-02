@@ -17,7 +17,7 @@ use std::time::{Duration, Instant};
 use tauri::{AppHandle, Emitter};
 use tokio::sync::mpsc;
 
-const LOCK_STREAK_REQUIRED: u32 = 3;
+const LOCK_STREAK_REQUIRED: u32 = 2;
 const TRACKER_HISTORY_WINDOW: usize = 5;
 
 struct WindowScanState {
@@ -90,8 +90,8 @@ impl AutoSubtitleTracker {
 
     fn should_probe_full_band(&self) -> bool {
         self.locked_norm.is_some()
-            && self.last_sub_at.elapsed() >= Duration::from_millis(3500)
-            && self.last_probe_at.elapsed() >= Duration::from_millis(3500)
+            && self.last_sub_at.elapsed() >= Duration::from_millis(5500)
+            && self.last_probe_at.elapsed() >= Duration::from_millis(5000)
     }
 
     fn mark_probe_run(&mut self) {
@@ -163,17 +163,17 @@ impl AutoSubtitleTracker {
         if matching.len() >= LOCK_STREAK_REQUIRED as usize {
             let min_y0 = matching.iter().map(|b| b.0).fold(f32::INFINITY, f32::min);
             let max_y1 = matching.iter().map(|b| b.1).fold(0.0f32, f32::max);
-            let mut lo = (min_y0 - 0.10).clamp(0.0, 1.0);
-            let mut hi = (max_y1 + 0.08).clamp(0.0, 1.0);
-            if hi - lo < 0.30 {
-                let extra = (0.30 - (hi - lo)) * 0.5;
+            let mut lo = (min_y0 - 0.08).clamp(0.0, 1.0);
+            let mut hi = (max_y1 + 0.06).clamp(0.0, 1.0);
+            if hi - lo < 0.25 {
+                let extra = (0.25 - (hi - lo)) * 0.5;
                 lo = (lo - extra).clamp(0.0, 1.0);
                 hi = (hi + extra).clamp(0.0, 1.0);
-                if hi - lo < 0.30 {
+                if hi - lo < 0.25 {
                     if lo == 0.0 {
-                        hi = 0.30f32.min(1.0);
+                        hi = 0.25f32.min(1.0);
                     } else {
-                        lo = (hi - 0.30).max(0.0);
+                        lo = (hi - 0.25).max(0.0);
                     }
                 }
             }
