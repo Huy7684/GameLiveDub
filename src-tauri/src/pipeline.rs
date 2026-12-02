@@ -89,9 +89,17 @@ impl AutoSubtitleTracker {
     }
 
     fn should_probe_full_band(&self) -> bool {
-        self.locked_norm.is_some()
-            && self.last_sub_at.elapsed() >= Duration::from_millis(5500)
+        let wait_ms = if self.locked_norm.is_some() { 5500 } else { 4500 };
+        self.last_sub_at.elapsed() >= Duration::from_millis(wait_ms)
             && self.last_probe_at.elapsed() >= Duration::from_millis(5000)
+    }
+
+    fn wants_full_band_while_unlocked(&self) -> bool {
+        self.locked_norm.is_none()
+            && self
+                .recent_bands
+                .last()
+                .is_some_and(|(y0, y1)| (*y0 + *y1) * 0.5 < 0.62)
     }
 
     fn mark_probe_run(&mut self) {
@@ -250,6 +258,10 @@ impl PipelineManager {
 
     pub fn set_overlay_capsule_rect(&self, rect: Option<OcrRegion>) {
         *self.overlay_capsule_rect.lock() = rect.filter(|r| r.width >= 10 && r.height >= 10);
+    }
+
+    pub fn self_ui_rects(&self, app: &AppHandle) -> Vec<OcrRegion> {
+        collect_self_ui_rects(app, &self.overlay_capsule_rect)
     }
 
     pub fn set_target_hwnd(&self, hwnd: u64) {
@@ -413,6 +425,7 @@ impl PipelineManager {
             let mut was_focus_paused = false;
             let mut empty_recheck_at: Option<Instant> = None;
             let mut last_full_ocr_at: Option<Instant> = None;
+            let mut last_paddle_done_at: Option<Instant> = None;
             let emit_guard = Arc::new(RealtimeEmitGuard::new());
 
             while !stop_flag.load(Ordering::Relaxed) {
@@ -424,6 +437,7 @@ impl PipelineManager {
                     win_states.clear();
                     empty_recheck_at = None;
                     last_full_ocr_at = None;
+                    last_paddle_done_at = None;
                 }
 
                 let target_locked = cur_hwnd != 0 || !cfg.target_process.trim().is_empty();
@@ -468,9 +482,20 @@ impl PipelineManager {
                             (key, Some(full_band.clone()), Some(full_band), true, false)
                         } else if cfg.auto_lock_subtitle_band {
                             let (scan, locked) = ws.tracker.current_scan_region(&full_band);
-                            (key, Some(scan), Some(full_band), false, locked)
+                            let region = if locked || ws.tracker.wants_full_band_while_unlocked() {
+                                scan
+                            } else {
+                                crate::window_focus::default_dialogue_band(&win.rect)
+                            };
+                            (key, Some(region), Some(full_band), false, locked)
                         } else {
-                            (key, Some(full_band.clone()), Some(full_band), false, false)
+                            (
+                                key,
+                                Some(crate::window_focus::default_dialogue_band(&win.rect)),
+                                Some(full_band),
+                                false,
+                                false,
+                            )
                         }
                     } else if cfg.ocr_region.is_valid() {
                         (0u64, Some(cfg.ocr_region.clone()), None, false, true)
@@ -487,10 +512,16 @@ impl PipelineManager {
                 };
 
                 if let Some(region) = active_region {
-                    let full_scan_cooldown_ok = is_locked
-                        || region.height <= 480
-                        || last_full_ocr_at
-                            .map_or(true, |t| t.elapsed() >= Duration::from_millis(130));
+                    let is_paddle_mode = cfg.ocr_engine == "paddle_ocr";
+                    let paddle_breather_ok = !is_paddle_mode
+                        || empty_recheck_at.is_some_and(|at| Instant::now() >= at)
+                        || last_paddle_done_at
+                            .map_or(true, |t| t.elapsed() >= Duration::from_millis(110));
+                    let full_scan_cooldown_ok = paddle_breather_ok
+                        && (is_locked
+                            || region.height <= 480
+                            || last_full_ocr_at
+                                .map_or(true, |t| t.elapsed() >= Duration::from_millis(180)));
                     if full_scan_cooldown_ok {
                         let exclude_rects = collect_self_ui_rects(&app, &overlay_capsule_rect);
                         let cap_region = region.clone();
@@ -533,19 +564,24 @@ impl PipelineManager {
                                         last_full_ocr_at = Some(Instant::now());
                                     }
                                     let t0 = Instant::now();
+                                    let ocr_res = ocr::run_ocr(&client, rgba, w, h, &cfg, region.clone(), exclude_rects).await;
+                                    if is_paddle_mode {
+                                        last_paddle_done_at = Some(Instant::now());
+                                    }
 
-                                    match ocr::run_ocr(&client, rgba, w, h, &cfg, region.clone(), exclude_rects).await {
+                                    match ocr_res {
                                         Ok(outcome) if !outcome.text.trim().is_empty() => {
                                             let ocr_ms = t0.elapsed().as_millis() as u64;
                                             if cfg.auto_lock_subtitle_band {
                                                 if let Some(full_band) = &full_band_opt {
                                                     let ws = win_states.entry(state_key).or_insert_with(WindowScanState::new);
+                                                    let effective_probe = is_probe && ws.tracker.current_scan_region(full_band).1;
                                                     if ws.tracker.record_observation(
                                                         &outcome.text,
                                                         &region,
                                                         full_band,
                                                         outcome.norm_y_range,
-                                                        is_probe,
+                                                        effective_probe,
                                                     ) {
                                                         ws.prev_luma = None;
                                                         ws.probe_luma = None;

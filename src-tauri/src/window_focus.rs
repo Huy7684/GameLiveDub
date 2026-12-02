@@ -10,14 +10,28 @@ pub struct ForegroundApp {
     pub minimized: bool,
 }
 
-/// Full-game auto-subtitle scan zone (x: 10%..90%, y: 5%..99%).
-/// Slices off top 5% (window titlebar / FPS bars / video header) and outer 10% margins,
-/// covering bottom subtitles, mid-lower cutscene subs, AND top-center RPG dialogue boxes.
+/// Full-game auto-subtitle scan zone (x: 8%..92%, y: 5%..99%).
+/// Covers bottom subtitles, mid-lower cutscene subs, AND top-center RPG dialogue boxes.
 pub fn subtitle_scan_band(win: &OcrRegion) -> OcrRegion {
-    let w = (win.width as f32 * 0.80).round().max(280.0) as u32;
+    let w = (win.width as f32 * 0.84).round().max(280.0) as u32;
     let h = (win.height as f32 * 0.94).round().max(200.0) as u32;
-    let left = win.left + ((win.width as f32 * 0.10).round() as i32);
+    let left = win.left + ((win.width as f32 * 0.08).round() as i32);
     let top = win.top + ((win.height as f32 * 0.05).round() as i32);
+    OcrRegion {
+        left,
+        top,
+        width: w,
+        height: h,
+    }
+}
+
+/// Fast smart lower dialogue band (x: 8%..92%, y: 66%..99%).
+/// Captures bottom subtitles cleanly without burning AI CPU on upper 3D sky, cranes, buildings, or HUD bars.
+pub fn default_dialogue_band(win: &OcrRegion) -> OcrRegion {
+    let w = (win.width as f32 * 0.84).round().max(280.0) as u32;
+    let h = (win.height as f32 * 0.33).round().max(200.0) as u32;
+    let left = win.left + ((win.width as f32 * 0.08).round() as i32);
+    let top = win.top + ((win.height as f32 * 0.66).round() as i32);
     OcrRegion {
         left,
         top,

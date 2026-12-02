@@ -213,25 +213,6 @@ fn list_game_windows() -> Vec<window_focus::ForegroundApp> {
     window_focus::list_open_windows()
 }
 
-fn visible_ui_rects(app: &AppHandle) -> Vec<OcrRegion> {
-    let mut rects = Vec::new();
-    for label in ["main", "overlay"] {
-        if let Some(w) = app.get_webview_window(label) {
-            if w.is_visible().unwrap_or(false) && !w.is_minimized().unwrap_or(false) {
-                if let (Ok(pos), Ok(size)) = (w.outer_position(), w.outer_size()) {
-                    rects.push(OcrRegion {
-                        left: pos.x,
-                        top: pos.y,
-                        width: size.width,
-                        height: size.height,
-                    });
-                }
-            }
-        }
-    }
-    rects
-}
-
 async fn apply_auto_detect_for_target(
     app: &AppHandle,
     state: &State<'_, AppState>,
@@ -249,41 +230,86 @@ async fn apply_auto_detect_for_target(
         cfg.apply_profile_for_process(&target.exe_name);
     }
 
-    // Save the full subtitle scan zone (not one locked narrow line) so subs at varying Y heights never clip
-    let scan_band = window_focus::subtitle_scan_band(&target.rect);
+    let lower_band = window_focus::default_dialogue_band(&target.rect);
+    let full_band = window_focus::subtitle_scan_band(&target.rect);
     let lang = cfg.source_lang.clone();
     let use_paddle =
         cfg.ocr_engine != "windows_ocr" && crate::ocr_paddle::is_available_for_lang(&lang);
-    let exclude_ui = visible_ui_rects(app);
+    let exclude_ui = state.pipeline.self_ui_rects(app);
 
-    let probe_band = scan_band.clone();
-    let sample_text = tokio::task::spawn_blocking(move || -> String {
-        let Ok((w, h, mut rgba)) = ocr::capture_region_rgba(&probe_band) else {
-            return String::new();
-        };
-        ocr::mask_excluded_rects(&mut rgba, w, h, &probe_band, &exclude_ui);
-        let lines = if use_paddle {
-            match crate::ocr_paddle::recognize_lines(&rgba, w, h, &lang) {
-                Ok(l) => l,
-                Err(_) => ocr::windows_ocr_lines(rgba, w, h, lang).unwrap_or_default(),
+    let lower_probe = lower_band.clone();
+    let full_probe = full_band.clone();
+    let (sample_text, detected_rect) = tokio::task::spawn_blocking(move || -> (String, OcrRegion) {
+        let recognize_band = |band: &OcrRegion, try_outline: bool| -> Option<(String, OcrRegion)> {
+            let (w, h, mut rgba) = ocr::capture_region_rgba(band).ok()?;
+            ocr::mask_excluded_rects(&mut rgba, w, h, band, &exclude_ui);
+            let lines = if use_paddle {
+                match crate::ocr_paddle::recognize_lines(&rgba, w, h, &lang) {
+                    Ok(l) => l,
+                    Err(_) => ocr::windows_ocr_lines(rgba.clone(), w, h, lang.clone())
+                        .unwrap_or_default(),
+                }
+            } else {
+                ocr::windows_ocr_lines(rgba.clone(), w, h, lang.clone()).unwrap_or_default()
+            };
+            let kept = ocr::select_subtitle_lines_multi(&lines, band, true, &exclude_ui);
+            let text: String = kept
+                .iter()
+                .map(|l| l.text.trim())
+                .collect::<Vec<_>>()
+                .join(" ")
+                .split_whitespace()
+                .collect::<Vec<_>>()
+                .join(" ");
+
+            if try_outline
+                && (text.is_empty() || text.chars().next().is_some_and(|c| c.is_ascii_lowercase()))
+            {
+                let outlined = ocr::extract_outlined_subtitle_rgba(&rgba, w, h);
+                let out_lines = if use_paddle {
+                    crate::ocr_paddle::recognize_lines(&outlined, w, h, &lang).unwrap_or_default()
+                } else {
+                    ocr::windows_ocr_lines(outlined, w, h, lang.clone()).unwrap_or_default()
+                };
+                let out_kept = ocr::select_subtitle_lines_multi(&out_lines, band, true, &exclude_ui);
+                let out_text: String = out_kept
+                    .iter()
+                    .map(|l| l.text.trim())
+                    .collect::<Vec<_>>()
+                    .join(" ")
+                    .split_whitespace()
+                    .collect::<Vec<_>>()
+                    .join(" ");
+                if !out_text.is_empty()
+                    && (text.is_empty()
+                        || ocr::ocr_readability_score(&out_text)
+                            > ocr::ocr_readability_score(&text))
+                {
+                    let fitted = ocr::fit_region_around_kept_lines(band, &out_kept);
+                    return Some((out_text, fitted));
+                }
             }
-        } else {
-            ocr::windows_ocr_lines(rgba, w, h, lang).unwrap_or_default()
+
+            if !text.is_empty() {
+                let fitted = ocr::fit_region_around_kept_lines(band, &kept);
+                return Some((text, fitted));
+            }
+            None
         };
-        let kept = ocr::select_subtitle_lines_multi(&lines, &probe_band, true, &exclude_ui);
-        kept.into_iter()
-            .map(|l| l.text.trim())
-            .collect::<Vec<_>>()
-            .join(" ")
-            .split_whitespace()
-            .collect::<Vec<_>>()
-            .join(" ")
+
+        if let Some(found) = recognize_band(&lower_probe, true) {
+            return found;
+        }
+        if let Some(found) = recognize_band(&full_probe, false) {
+            return found;
+        }
+        (String::new(), lower_probe)
     })
     .await
-    .unwrap_or_default();
+    .unwrap_or_else(|_| (String::new(), lower_band));
 
     let detected_live = !sample_text.trim().is_empty();
-    cfg.ocr_region = scan_band.clone();
+    cfg.ocr_region = detected_rect.clone();
     cfg.auto_subtitle_mode = true;
     cfg.smart_subtitle_filter = true;
     cfg.target_process = target.exe_name.clone();
@@ -292,7 +318,7 @@ async fn apply_auto_detect_for_target(
     *state.pipeline.cfg.write() = cfg;
     state.pipeline.reset_ocr_diff();
 
-    let _ = app.emit("region-updated", &scan_band);
+    let _ = app.emit("region-updated", &detected_rect);
     let _ = app.emit("target-process-updated", &target.exe_name);
 
     if auto_start && !state.pipeline.is_running() {
@@ -303,7 +329,7 @@ async fn apply_auto_detect_for_target(
         hwnd: target.hwnd,
         exe_name: target.exe_name,
         title: target.title,
-        rect: scan_band,
+        rect: detected_rect,
         detected_live,
         sample_text,
     })

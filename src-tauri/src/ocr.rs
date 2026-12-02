@@ -4,8 +4,10 @@ use image::codecs::png::PngEncoder;
 use image::{ColorType, ImageEncoder};
 use reqwest::Client;
 use serde_json::json;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::mpsc;
 use std::sync::OnceLock;
+use std::time::{SystemTime, UNIX_EPOCH};
 use xcap::Monitor;
 
 #[cfg(windows)]
@@ -513,6 +515,38 @@ pub fn select_subtitle_lines_multi<'a>(
 
     sort_ocr_lines_reading_order(&mut best);
     best
+}
+
+pub fn fit_region_around_kept_lines(scan_region: &OcrRegion, kept: &[&OcrLineBox]) -> OcrRegion {
+    if kept.is_empty() {
+        return scan_region.clone();
+    }
+    let min_y = kept
+        .iter()
+        .map(|l| l.y)
+        .fold(f32::INFINITY, f32::min)
+        .max(0.0);
+    let max_y = kept
+        .iter()
+        .map(|l| l.y + l.height)
+        .fold(0.0f32, f32::max);
+    let pad_top = 80.0f32;
+    let pad_bottom = 68.0f32;
+    let rel_top = (min_y - pad_top).max(0.0) as u32;
+    let rel_bottom = (max_y + pad_bottom).min(scan_region.height as f32) as u32;
+    let mut height = rel_bottom.saturating_sub(rel_top).max(220).min(scan_region.height);
+    let adjusted_top = if rel_top + height > scan_region.height {
+        scan_region.height.saturating_sub(height)
+    } else {
+        rel_top
+    };
+    height = height.min(scan_region.height);
+    OcrRegion {
+        left: scan_region.left,
+        top: scan_region.top + adjusted_top as i32,
+        width: scan_region.width,
+        height,
+    }
 }
 
 /// Fits a subtitle capture region tightly around detected subtitle lines inside `scan_region`.
@@ -1073,7 +1107,10 @@ pub fn extract_outlined_subtitle_rgba(rgba: &[u8], width: u32, height: u32) -> V
         for x in 0..w {
             let idx = y * w + x;
             let l = lumas[idx];
-            if l < 162 {
+            let d = idx * 4;
+            let is_yellow_sub =
+                rgba[d] >= 188 && rgba[d + 1] >= 156 && rgba[d + 2] <= 135 && l >= 156;
+            if l < 186 && !is_yellow_sub {
                 continue;
             }
             let mut local_min = 255u8;
@@ -1084,10 +1121,10 @@ pub fn extract_outlined_subtitle_rgba(rgba: &[u8], width: u32, height: u32) -> V
                 }
             }
             let contrast = l.saturating_sub(local_min);
-            if local_min <= 135 && contrast >= 72 {
-                let t = ((l as f32 - 162.0) / 58.0).clamp(0.0, 1.0);
-                let ink = ((1.0 - t) * 185.0).round() as u8;
-                let d = idx * 4;
+            if local_min <= 105 && contrast >= 90 {
+                let base_l = if is_yellow_sub { 156.0 } else { 186.0 };
+                let t = ((l as f32 - base_l) / (230.0 - base_l).max(1.0)).clamp(0.0, 1.0);
+                let ink = ((1.0 - t) * 165.0).round() as u8;
                 out[d] = ink;
                 out[d + 1] = ink;
                 out[d + 2] = ink;
@@ -1096,6 +1133,39 @@ pub fn extract_outlined_subtitle_rgba(rgba: &[u8], width: u32, height: u32) -> V
         }
     }
     out
+}
+
+/// Fast O(W*H) gate checking whether an outline-isolated strip actually contains a compact
+/// horizontal band of letter strokes, preventing redundant AI passes on empty road/metal frames.
+pub fn has_subtitle_ink_band(outlined_rgba: &[u8], width: u32, height: u32) -> bool {
+    let w = width as usize;
+    let h = height as usize;
+    if w < 32 || h < 16 || outlined_rgba.len() < w * h * 4 {
+        return false;
+    }
+    let x0 = (w * 14) / 100;
+    let x1 = ((w * 86) / 100).max(x0 + 1).min(w);
+    let center_w = x1 - x0;
+
+    let mut total_ink = 0usize;
+    let mut active_rows = 0usize;
+    for y in 0..h {
+        let mut row_ink = 0usize;
+        let row_base = y * w;
+        for x in x0..x1 {
+            if outlined_rgba[(row_base + x) * 4] < 180 {
+                row_ink += 1;
+            }
+        }
+        if row_ink >= 10 {
+            active_rows += 1;
+        }
+        total_ink += row_ink;
+    }
+
+    let max_ink = (center_w * h) / 7;
+    let max_active_rows = ((h * 55) / 100).max(16);
+    total_ink >= 140 && total_ink <= max_ink && active_rows >= 8 && active_rows <= max_active_rows
 }
 
 /// Scores OCR output cleanliness: rewards multi-letter words & letters, penalizes noisy punctuation
@@ -1451,40 +1521,58 @@ async fn run_local_ocr_blocking(
                 // can fade into the background. Isolate dark-outlined subtitle glyphs onto pure white
                 // and let PP-OCR AI re-read the clean high-contrast strip when raw output looks empty,
                 // left-clipped (lowercase start), or glitchy.
-                let needs_outline_ai_rescue = (best_text.is_empty() && height <= 360)
-                    || (!best_text.is_empty()
-                        && height <= 420
-                        && (raw_suspicious || raw_starts_lower || best_score < 28));
+                // Rate-limit empty-frame rescues + verify a compact ink band exists so gameplay never hits 95% CPU.
+                static LAST_EMPTY_OUTLINE_MS: AtomicU64 = AtomicU64::new(0);
+                let try_empty_rescue = best_text.is_empty() && height <= 380 && {
+                    let now_ms = SystemTime::now()
+                        .duration_since(UNIX_EPOCH)
+                        .map(|d| d.as_millis() as u64)
+                        .unwrap_or(0);
+                    let prev_ms = LAST_EMPTY_OUTLINE_MS.load(Ordering::Relaxed);
+                    if now_ms.saturating_sub(prev_ms) >= 320 {
+                        LAST_EMPTY_OUTLINE_MS.store(now_ms, Ordering::Relaxed);
+                        true
+                    } else {
+                        false
+                    }
+                };
+                let try_repair_rescue = !best_text.is_empty()
+                    && height <= 420
+                    && (raw_suspicious || raw_starts_lower || best_score < 28);
 
-                if needs_outline_ai_rescue {
+                if try_empty_rescue || try_repair_rescue {
                     let outlined = extract_outlined_subtitle_rgba(&rgba, width, height);
-                    let outline_lang = if auto_ascii { "en" } else { lang.as_str() };
-                    if let Ok(out_lines) =
-                        crate::ocr_paddle::recognize_lines(&outlined, width, height, outline_lang)
-                    {
-                        let out_kept = select_subtitle_lines_multi(
-                            &out_lines,
-                            &scan_region,
-                            spatial,
-                            &exclude_rects,
-                        );
-                        let out_text = join_ocr_lines(out_kept.iter().copied());
-                        if !out_text.is_empty() {
-                            let out_score = ocr_readability_score(&out_text);
-                            let out_starts_upper = out_text
-                                .chars()
-                                .next()
-                                .is_some_and(|c| c.is_ascii_uppercase());
-                            let fixed_left_clip = raw_starts_lower
-                                && out_starts_upper
-                                && out_text.chars().count() >= best_text.chars().count();
-                            let cleaner_read = !has_suspicious_ocr_artifacts(&out_text)
-                                && (out_score > best_score + 2
-                                    || (raw_suspicious && out_score >= best_score));
-                            if best_text.is_empty() || fixed_left_clip || cleaner_read {
-                                best_text = out_text;
-                                best_score = out_score;
-                                best_y_range = kept_norm_y_range(&out_kept, height).or(best_y_range);
+                    let allow_run =
+                        try_repair_rescue || has_subtitle_ink_band(&outlined, width, height);
+                    if allow_run {
+                        let outline_lang = if auto_ascii { "en" } else { lang.as_str() };
+                        if let Ok(out_lines) =
+                            crate::ocr_paddle::recognize_lines(&outlined, width, height, outline_lang)
+                        {
+                            let out_kept = select_subtitle_lines_multi(
+                                &out_lines,
+                                &scan_region,
+                                spatial,
+                                &exclude_rects,
+                            );
+                            let out_text = join_ocr_lines(out_kept.iter().copied());
+                            if !out_text.is_empty() {
+                                let out_score = ocr_readability_score(&out_text);
+                                let out_starts_upper = out_text
+                                    .chars()
+                                    .next()
+                                    .is_some_and(|c| c.is_ascii_uppercase());
+                                let fixed_left_clip = raw_starts_lower
+                                    && out_starts_upper
+                                    && out_text.chars().count() >= best_text.chars().count();
+                                let cleaner_read = !has_suspicious_ocr_artifacts(&out_text)
+                                    && (out_score > best_score + 2
+                                        || (raw_suspicious && out_score >= best_score));
+                                if best_text.is_empty() || fixed_left_clip || cleaner_read {
+                                    best_text = out_text;
+                                    best_score = out_score;
+                                    best_y_range = kept_norm_y_range(&out_kept, height).or(best_y_range);
+                                }
                             }
                         }
                     }
