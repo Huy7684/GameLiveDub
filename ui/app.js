@@ -786,7 +786,8 @@ listen("subtitle", (ev) => {
   srcPill.textContent = s.source_tag || "OCR";
   srcPill.style.display = "inline-flex";
 
-  document.getElementById("hero-meta").textContent = `${s.latency_ms} ms • ${now}`;
+  const breakdown = s.ocr_ms || s.trans_ms ? ` (OCR ${s.ocr_ms || 0} + Dịch ${s.trans_ms || 0})` : "";
+  document.getElementById("hero-meta").textContent = `${s.latency_ms} ms${breakdown} • ${now}`;
   document.getElementById("hero-orig").textContent = s.original_text;
   document.getElementById("hero-trans").textContent = s.translated_text;
 

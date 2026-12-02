@@ -207,6 +207,8 @@ pub struct SubtitleEvent {
     pub original_text: String,
     pub translated_text: String,
     pub latency_ms: u64,
+    pub ocr_ms: u64,
+    pub trans_ms: u64,
 }
 
 pub struct PipelineManager {
@@ -503,6 +505,7 @@ impl PipelineManager {
 
                                     match ocr::run_ocr(&client, rgba, w, h, &cfg, region.clone(), exclude_rects).await {
                                         Ok(outcome) if !outcome.text.trim().is_empty() => {
+                                            let ocr_ms = t0.elapsed().as_millis() as u64;
                                             if cfg.auto_lock_subtitle_band {
                                                 if let Some(full_band) = &full_band_opt {
                                                     let ws = win_states.entry(state_key).or_insert_with(WindowScanState::new);
@@ -518,24 +521,20 @@ impl PipelineManager {
                                                     }
                                                 }
                                             }
-                                            // Smart typewriter gate:
-                                            // - Complete punctuated sentences fire immediately (0ms).
-                                            // - Unpunctuated lines wait 1 scan (~45ms); if static, fire immediately,
-                                            //   if actively typing out, wait up to 220ms for the complete line.
+                                            // Zero-delay dispatch: fire immediately whenever sentence ends in punctuation
+                                            // OR has >= 2 words; only hold 1-word unpunctuated fragments briefly (max 110ms).
                                             let norm_now = normalize_text(&outcome.text);
                                             let ends_complete = norm_now.ends_with(['.', '!', '?', '…', '。', '！', '？']);
-                                            let ready_to_translate = if ends_complete {
+                                            let word_cnt = norm_now.split_whitespace().count();
+                                            let ready_to_translate = if ends_complete || word_cnt >= 2 {
                                                 pending_stable = None;
                                                 Some(norm_now)
                                             } else if let Some((prev_pending, first_seen)) = &pending_stable {
                                                 let sim = text_similarity(&norm_now, prev_pending);
                                                 let grew = norm_now.chars().count() > prev_pending.chars().count() + 1
                                                     && sim >= 0.50;
-                                                if grew && first_seen.elapsed() < Duration::from_millis(220) {
+                                                if grew && first_seen.elapsed() < Duration::from_millis(110) {
                                                     pending_stable = Some((norm_now, *first_seen));
-                                                    None
-                                                } else if sim < 0.50 {
-                                                    pending_stable = Some((norm_now, Instant::now()));
                                                     None
                                                 } else {
                                                     pending_stable = None;
@@ -570,6 +569,7 @@ impl PipelineManager {
                                                             delta_text,
                                                             "OCR",
                                                             t0,
+                                                            ocr_ms,
                                                             Some((&guard_c, my_seq)),
                                                         )
                                                         .await;
@@ -578,8 +578,9 @@ impl PipelineManager {
                                             }
                                         }
                                         Ok(_) => {
+                                            let ocr_ms = t0.elapsed().as_millis() as u64;
                                             if let Some((leftover, seen_at)) = pending_stable.take() {
-                                                if seen_at.elapsed() < Duration::from_millis(500) {
+                                                if seen_at.elapsed() < Duration::from_millis(450) {
                                                     if let Some(delta_text) =
                                                         extract_dedup_delta(&dedup, &cfg, &leftover)
                                                     {
@@ -603,6 +604,7 @@ impl PipelineManager {
                                                                 delta_text,
                                                                 "OCR",
                                                                 t0,
+                                                                ocr_ms,
                                                                 Some((&guard_c, my_seq)),
                                                             )
                                                             .await;
@@ -737,6 +739,7 @@ async fn translate_and_emit(
     delta_text: String,
     tag: &str,
     started: Instant,
+    ocr_ms: u64,
     guard_ctx: Option<(&Arc<RealtimeEmitGuard>, u64)>,
 ) {
     if let Some((guard, my_seq)) = guard_ctx {
@@ -744,6 +747,7 @@ async fn translate_and_emit(
             return;
         }
     }
+    let trans_t0 = Instant::now();
     match translator.translate(client, &delta_text, cfg).await {
         Ok(translated) if !translated.trim().is_empty() => {
             if let Some((guard, my_seq)) = guard_ctx {
@@ -752,11 +756,14 @@ async fn translate_and_emit(
                     return;
                 }
             }
+            let trans_ms = trans_t0.elapsed().as_millis() as u64;
             let event = SubtitleEvent {
                 source_tag: tag.to_string(),
                 original_text: delta_text.clone(),
                 translated_text: translated.clone(),
                 latency_ms: started.elapsed().as_millis() as u64,
+                ocr_ms,
+                trans_ms,
             };
             let _ = app.emit("subtitle", event);
 
@@ -814,7 +821,7 @@ async fn process_extracted_text(
     let Some(delta_text) = extract_dedup_delta(dedup, cfg, &raw_text) else {
         return;
     };
-    translate_and_emit(app, client, translator, tts, cfg, delta_text, tag, started, None).await;
+    translate_and_emit(app, client, translator, tts, cfg, delta_text, tag, started, 0, None).await;
 }
 
 use tauri::Manager;

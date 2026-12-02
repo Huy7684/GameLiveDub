@@ -1331,19 +1331,17 @@ async fn run_local_ocr_blocking(
                 let norm_y_range = kept_norm_y_range(&kept, height);
                 let text = join_ocr_lines(kept.iter().copied());
 
-                // Tight-crop refinement: when PP-OCR sees glitches, small fonts on wide frames,
-                // or English text under "auto" (CJK) mode, crop tightly around the detected subtitle
-                // box, upscale + isolate contrast cleanly, and keep the highest-scoring read.
+                // Tight-crop refinement: ONLY when PP-OCR sees actual glitches, very weak text,
+                // or English text under "auto" (CJK) mode; skip on clean reads so OCR stays fast.
                 if !kept.is_empty() && !text.is_empty() {
                     let avg_h = kept.iter().map(|l| l.height).sum::<f32>() / (kept.len() as f32);
                     let suspicious = has_suspicious_ocr_artifacts(&text);
-                    let low_score = ocr_readability_score(&text) < 24;
-                    let small_on_wide = width > 960 && avg_h > 0.0 && avg_h < 30.0;
+                    let low_score = ocr_readability_score(&text) < 16;
                     let auto_ascii = (lang == "auto" || lang.is_empty())
                         && text.is_ascii()
                         && text.chars().filter(|c| c.is_ascii_alphabetic()).count() >= 5;
 
-                    if suspicious || low_score || small_on_wide || auto_ascii {
+                    if suspicious || low_score || auto_ascii {
                         let min_x = kept.iter().map(|l| l.x).fold(f32::INFINITY, f32::min);
                         let min_y = kept.iter().map(|l| l.y).fold(f32::INFINITY, f32::min);
                         let max_r = kept
@@ -1396,7 +1394,7 @@ async fn run_local_ocr_blocking(
                                 }
                             }
 
-                            if suspicious || low_score || small_on_wide {
+                            if suspicious || low_score {
                                 let isolated = isolate_high_contrast_text_rgba(&crop_rgba, uw, uh);
                                 let win_lang = if auto_ascii {
                                     "en".to_string()

@@ -295,11 +295,11 @@ mod imp {
             .build()
             .map_err(|e| format!("ORT init error: {e}"))?;
         let threads = std::thread::available_parallelism()
-            .map(|n| (n.get() / 2).clamp(2, 6))
-            .unwrap_or(4);
+            .map(|n| (n.get() / 3).clamp(2, 3))
+            .unwrap_or(2);
         let session = Session::builder(&env)
             .map_err(|e| format!("ORT builder error: {e}"))?
-            .with_optimization_level(GraphOptimizationLevel::All)
+            .with_optimization_level(GraphOptimizationLevel::Level1)
             .map_err(|e| format!("ORT opt error: {e}"))?
             .with_intra_threads(threads)
             .map_err(|e| format!("ORT threads error: {e}"))?
@@ -325,7 +325,7 @@ mod imp {
     }
 
     pub fn prewarm() {
-        let _ = synthesize("xin chào");
+        let _ = get_engine();
     }
 
     pub fn synthesize(text: &str) -> Result<(Vec<f32>, u32), String> {

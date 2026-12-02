@@ -65,15 +65,14 @@ mod imp {
             .rec_model_bytes(rec_bytes.to_vec())
             .rec_config_yaml(rec_yml)
             .det_postprocess_from_model_config(true)
-            .det_limit_side_len(960)
+            .det_limit_side_len(544)
             .det_threshold(0.20)
             .det_box_threshold(0.38)
             .rec_crop_mode(RecCropMode::AxisAligned)
             .inference_threads(
                 std::thread::available_parallelism()
-                    .map(|n| n.get())
-                    .unwrap_or(8)
-                    .clamp(4, 16),
+                    .map(|n| (n.get() / 2).clamp(2, 4))
+                    .unwrap_or(4),
             )
             .build()
             .map_err(|e| format!("PP-OCR init error: {e}"))?;
@@ -92,9 +91,7 @@ mod imp {
     }
 
     pub fn prewarm(script: PaddleScript) {
-        if let Ok(engine) = get_or_build_engine(script) {
-            let _ = engine.warmup(960, 180);
-        }
+        let _ = get_or_build_engine(script);
     }
 
     pub fn detect_lines(

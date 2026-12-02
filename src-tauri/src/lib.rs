@@ -449,6 +449,8 @@ async fn preview_overlay(app: AppHandle, state: State<'_, AppState>) -> Result<(
             "Nhấn E để đánh thức vị thần hộ mệnh cổ đại.".into()
         },
         latency_ms: 0,
+        ocr_ms: 0,
+        trans_ms: 0,
     };
     let _ = app.emit("subtitle", event);
     Ok(())
@@ -526,6 +528,8 @@ async fn test_voice_and_overlay(app: AppHandle, state: State<'_, AppState>) -> R
         original_text: "GameLiveDub voice & overlay check.".into(),
         translated_text: sample.into(),
         latency_ms: 0,
+        ocr_ms: 0,
+        trans_ms: 0,
     };
     let _ = app.emit("subtitle", event);
     state.pipeline.tts.speak(&state.pipeline.client, sample, &cfg).await

@@ -434,7 +434,7 @@ impl TranslatorEngine {
         let pair = format!("{src_lang}|{dst}");
         let resp = client
             .get("https://api.mymemory.translated.net/get")
-            .timeout(std::time::Duration::from_millis(1100))
+            .timeout(std::time::Duration::from_millis(750))
             .query(&[("q", text), ("langpair", pair.as_str())])
             .header("User-Agent", "Mozilla/5.0")
             .send()

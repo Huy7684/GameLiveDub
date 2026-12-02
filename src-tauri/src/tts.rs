@@ -11,6 +11,42 @@ use std::time::{Duration, Instant};
 use tauri::{AppHandle, Emitter};
 use tokio::sync::Mutex as AsyncMutex;
 
+pub fn split_tts_chunks_fast_first(text: &str, first_max: usize, rest_max: usize) -> Vec<String> {
+    let cleaned = text.split_whitespace().collect::<Vec<_>>().join(" ");
+    if cleaned.is_empty() {
+        return Vec::new();
+    }
+    if cleaned.chars().count() <= first_max {
+        return vec![cleaned];
+    }
+
+    let mut chunks = Vec::new();
+    let mut current = String::new();
+    for word in cleaned.split_whitespace() {
+        let limit = if chunks.is_empty() { first_max } else { rest_max };
+        let next_len = current.chars().count() + word.chars().count() + 1;
+        if next_len > limit && !current.is_empty() {
+            chunks.push(current.trim().to_string());
+            current.clear();
+        }
+        if !current.is_empty() {
+            current.push(' ');
+        }
+        current.push_str(word);
+
+        let ends_clause = word.ends_with([',', '.', '!', '?', ';', '…']);
+        let min_clause = if chunks.is_empty() { 18 } else { 32 };
+        if ends_clause && current.chars().count() >= min_clause {
+            chunks.push(current.trim().to_string());
+            current.clear();
+        }
+    }
+    if !current.trim().is_empty() {
+        chunks.push(current.trim().to_string());
+    }
+    chunks
+}
+
 pub fn split_tts_chunks(text: &str, max_len: usize) -> Vec<String> {
     let cleaned = text.split_whitespace().collect::<Vec<_>>().join(" ");
     if cleaned.is_empty() {
@@ -388,7 +424,7 @@ async fn speak_with_shared(
     cache: &Mp3Cache,
     pcm_cache: &PcmCache,
 ) -> Result<(), String> {
-    let chunks = split_tts_chunks(text, 145);
+    let chunks = split_tts_chunks_fast_first(text, 56, 135);
     if chunks.is_empty() {
         return Ok(());
     }
@@ -405,41 +441,63 @@ async fn speak_with_shared(
         && cfg.tts_engine != "google_tts";
 
     if prefer_offline_vi {
-        let _guard = enqueue_lock.lock().await;
-        let mut offline_ok = true;
-        for (idx, chunk) in chunks.iter().enumerate() {
-            if muted.load(Ordering::Relaxed) || speech_gen.load(Ordering::Relaxed) != my_gen {
+        if chunks.len() == 1 {
+            if let Ok((samples, sr)) = synthesize_vi_pcm_cached(pcm_cache, &chunks[0]).await {
+                if muted.load(Ordering::Relaxed) || speech_gen.load(Ordering::Relaxed) != my_gen {
+                    return Ok(());
+                }
+                if !samples.is_empty() {
+                    let _guard = enqueue_lock.lock().await;
+                    let _ = player_tx.send(PlayerCmd::Play {
+                        payload: AudioPayload::Pcm {
+                            samples,
+                            sample_rate: sr,
+                            channels: 1,
+                        },
+                        volume: vol,
+                        speed,
+                        interrupt: cfg.interrupt_previous_tts,
+                    });
+                }
                 return Ok(());
             }
-            match synthesize_vi_pcm_cached(pcm_cache, chunk).await {
-                Ok((samples, sr)) => {
-                    if muted.load(Ordering::Relaxed)
-                        || speech_gen.load(Ordering::Relaxed) != my_gen
-                    {
-                        return Ok(());
-                    }
-                    if !samples.is_empty() {
-                        let _ = player_tx.send(PlayerCmd::Play {
-                            payload: AudioPayload::Pcm {
-                                samples,
-                                sample_rate: sr,
-                                channels: 1,
-                            },
-                            volume: vol,
-                            speed,
-                            interrupt: idx == 0 && cfg.interrupt_previous_tts,
-                        });
-                    }
+        } else {
+            let _guard = enqueue_lock.lock().await;
+            let mut offline_ok = true;
+            for (idx, chunk) in chunks.iter().enumerate() {
+                if muted.load(Ordering::Relaxed) || speech_gen.load(Ordering::Relaxed) != my_gen {
+                    return Ok(());
                 }
-                Err(_) if idx == 0 => {
-                    offline_ok = false;
-                    break;
+                match synthesize_vi_pcm_cached(pcm_cache, chunk).await {
+                    Ok((samples, sr)) => {
+                        if muted.load(Ordering::Relaxed)
+                            || speech_gen.load(Ordering::Relaxed) != my_gen
+                        {
+                            return Ok(());
+                        }
+                        if !samples.is_empty() {
+                            let _ = player_tx.send(PlayerCmd::Play {
+                                payload: AudioPayload::Pcm {
+                                    samples,
+                                    sample_rate: sr,
+                                    channels: 1,
+                                },
+                                volume: vol,
+                                speed,
+                                interrupt: idx == 0 && cfg.interrupt_previous_tts,
+                            });
+                        }
+                    }
+                    Err(_) if idx == 0 => {
+                        offline_ok = false;
+                        break;
+                    }
+                    Err(_) => break,
                 }
-                Err(_) => break,
             }
-        }
-        if offline_ok {
-            return Ok(());
+            if offline_ok {
+                return Ok(());
+            }
         }
     }
 
