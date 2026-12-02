@@ -17,7 +17,7 @@ use std::time::{Duration, Instant};
 use tauri::{AppHandle, Emitter};
 use tokio::sync::mpsc;
 
-const LOCK_STREAK_REQUIRED: u32 = 2;
+const LOCK_STREAK_REQUIRED: u32 = 3;
 const TRACKER_HISTORY_WINDOW: usize = 5;
 
 struct WindowScanState {
