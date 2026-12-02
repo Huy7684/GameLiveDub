@@ -4,10 +4,8 @@ use image::codecs::png::PngEncoder;
 use image::{ColorType, ImageEncoder};
 use reqwest::Client;
 use serde_json::json;
-use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::mpsc;
 use std::sync::OnceLock;
-use std::time::{SystemTime, UNIX_EPOCH};
 use xcap::Monitor;
 
 #[cfg(windows)]
@@ -540,6 +538,10 @@ pub fn fit_region_around_kept_lines(scan_region: &OcrRegion, kept: &[&OcrLineBox
     } else {
         rel_top
     };
+    // Bottom subtitles shift down between cutscenes and gameplay; anchor bottom all the way cleanly.
+    if rel_bottom >= (scan_region.height * 60) / 100 {
+        height = scan_region.height.saturating_sub(adjusted_top);
+    }
     height = height.min(scan_region.height);
     OcrRegion {
         left: scan_region.left,
@@ -1135,17 +1137,16 @@ pub fn extract_outlined_subtitle_rgba(rgba: &[u8], width: u32, height: u32) -> V
     out
 }
 
-/// Fast O(W*H) gate checking whether an outline-isolated strip actually contains a compact
-/// horizontal band of letter strokes, preventing redundant AI passes on empty road/metal frames.
+/// Fast O(W*H) gate checking whether an outline-isolated strip actually contains real dark letter
+/// strokes in the center dialogue zone, skipping blank/dark frames without hurting noisy scenes.
 pub fn has_subtitle_ink_band(outlined_rgba: &[u8], width: u32, height: u32) -> bool {
     let w = width as usize;
     let h = height as usize;
     if w < 32 || h < 16 || outlined_rgba.len() < w * h * 4 {
         return false;
     }
-    let x0 = (w * 14) / 100;
-    let x1 = ((w * 86) / 100).max(x0 + 1).min(w);
-    let center_w = x1 - x0;
+    let x0 = (w * 10) / 100;
+    let x1 = ((w * 90) / 100).max(x0 + 1).min(w);
 
     let mut total_ink = 0usize;
     let mut active_rows = 0usize;
@@ -1157,15 +1158,13 @@ pub fn has_subtitle_ink_band(outlined_rgba: &[u8], width: u32, height: u32) -> b
                 row_ink += 1;
             }
         }
-        if row_ink >= 10 {
+        if row_ink >= 8 {
             active_rows += 1;
         }
         total_ink += row_ink;
     }
 
-    let max_ink = (center_w * h) / 7;
-    let max_active_rows = ((h * 55) / 100).max(16);
-    total_ink >= 140 && total_ink <= max_ink && active_rows >= 8 && active_rows <= max_active_rows
+    total_ink >= 90 && active_rows >= 6
 }
 
 /// Scores OCR output cleanliness: rewards multi-letter words & letters, penalizes noisy punctuation
@@ -1517,35 +1516,57 @@ async fn run_local_ocr_blocking(
                     && best_text.is_ascii()
                     && best_text.chars().filter(|c| c.is_ascii_alphabetic()).count() >= 5;
 
-                // On bright sunlit terrain (concrete/sky/snow), thin dark borders around white text
-                // can fade into the background. Isolate dark-outlined subtitle glyphs onto pure white
-                // and let PP-OCR AI re-read the clean high-contrast strip when raw output looks empty,
-                // left-clipped (lowercase start), or glitchy.
-                // Rate-limit empty-frame rescues + verify a compact ink band exists so gameplay never hits 95% CPU.
-                static LAST_EMPTY_OUTLINE_MS: AtomicU64 = AtomicU64::new(0);
-                let try_empty_rescue = best_text.is_empty() && height <= 380 && {
-                    let now_ms = SystemTime::now()
-                        .duration_since(UNIX_EPOCH)
-                        .map(|d| d.as_millis() as u64)
-                        .unwrap_or(0);
-                    let prev_ms = LAST_EMPTY_OUTLINE_MS.load(Ordering::Relaxed);
-                    if now_ms.saturating_sub(prev_ms) >= 320 {
-                        LAST_EMPTY_OUTLINE_MS.store(now_ms, Ordering::Relaxed);
-                        true
-                    } else {
-                        false
-                    }
-                };
+                // On bright sunlit terrain (concrete/sky/snow/metal grating), thin dark borders around
+                // white text can fade into the background. Isolate dark-outlined glyphs onto pure white:
+                // - If raw PP-OCR AI returned clipped/glitchy text, re-read the isolated strip with PP-OCR AI.
+                // - If raw PP-OCR AI missed the line completely (`best_text.is_empty()`), check for ink
+                //   and confirm words via lightweight Windows OCR (~15ms) first so empty terrain costs
+                //   zero heavy AI passes while any hidden subtitle gets rescued by PP-OCR AI / Windows OCR.
+                let try_empty_rescue = best_text.is_empty() && height <= 420;
                 let try_repair_rescue = !best_text.is_empty()
                     && height <= 420
                     && (raw_suspicious || raw_starts_lower || best_score < 28);
 
                 if try_empty_rescue || try_repair_rescue {
                     let outlined = extract_outlined_subtitle_rgba(&rgba, width, height);
-                    let allow_run =
-                        try_repair_rescue || has_subtitle_ink_band(&outlined, width, height);
-                    if allow_run {
-                        let outline_lang = if auto_ascii { "en" } else { lang.as_str() };
+                    let outline_lang = if auto_ascii { "en" } else { lang.as_str() };
+                    let mut gate_text = String::new();
+                    let mut gate_score = i32::MIN;
+                    let mut gate_y_range = None;
+
+                    let allow_paddle_outline = if try_repair_rescue {
+                        true
+                    } else if has_subtitle_ink_band(&outlined, width, height) {
+                        if let Ok(win_lines) = windows_ocr_lines(
+                            outlined.clone(),
+                            width,
+                            height,
+                            outline_lang.to_string(),
+                        ) {
+                            let win_kept = select_subtitle_lines_multi(
+                                &win_lines,
+                                &scan_region,
+                                spatial,
+                                &exclude_rects,
+                            );
+                            let wt = join_ocr_lines(win_kept.iter().copied());
+                            if !wt.trim().is_empty() {
+                                gate_score = ocr_readability_score(&wt);
+                                gate_y_range = kept_norm_y_range(&win_kept, height);
+                                gate_text = wt;
+                                true
+                            } else {
+                                false
+                            }
+                        } else {
+                            // If Windows OCR pack is missing (e.g. CJK without lang pack), run PP-OCR AI directly
+                            true
+                        }
+                    } else {
+                        false
+                    };
+
+                    if allow_paddle_outline {
                         if let Ok(out_lines) =
                             crate::ocr_paddle::recognize_lines(&outlined, width, height, outline_lang)
                         {
@@ -1575,6 +1596,16 @@ async fn run_local_ocr_blocking(
                                 }
                             }
                         }
+                    }
+
+                    if !gate_text.is_empty()
+                        && (best_text.is_empty()
+                            || (gate_score > best_score + 4
+                                && !has_suspicious_ocr_artifacts(&gate_text)))
+                    {
+                        best_text = gate_text;
+                        best_score = gate_score;
+                        best_y_range = gate_y_range.or(best_y_range);
                     }
                 }
 

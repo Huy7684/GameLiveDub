@@ -171,8 +171,17 @@ impl AutoSubtitleTracker {
         if matching.len() >= LOCK_STREAK_REQUIRED as usize {
             let min_y0 = matching.iter().map(|b| b.0).fold(f32::INFINITY, f32::min);
             let max_y1 = matching.iter().map(|b| b.1).fold(0.0f32, f32::max);
-            let mut lo = (min_y0 - 0.08).clamp(0.0, 1.0);
-            let mut hi = (max_y1 + 0.06).clamp(0.0, 1.0);
+            let center_y = (min_y0 + max_y1) * 0.5;
+            let (mut lo, mut hi) = if center_y >= 0.55 {
+                // Bottom-half subtitles shift vertically between cutscenes (~0.80) and gameplay (~0.97).
+                // Keep the bottom anchor all the way at 1.0 so gameplay lines are never clipped.
+                ((min_y0 - 0.14).clamp(0.56, 0.68), 1.0f32)
+            } else {
+                (
+                    (min_y0 - 0.08).clamp(0.0, 1.0),
+                    (max_y1 + 0.06).clamp(0.0, 1.0),
+                )
+            };
             if hi - lo < 0.25 {
                 let extra = (0.25 - (hi - lo)) * 0.5;
                 lo = (lo - extra).clamp(0.0, 1.0);
@@ -513,15 +522,10 @@ impl PipelineManager {
 
                 if let Some(region) = active_region {
                     let is_paddle_mode = cfg.ocr_engine == "paddle_ocr";
-                    let paddle_breather_ok = !is_paddle_mode
-                        || empty_recheck_at.is_some_and(|at| Instant::now() >= at)
-                        || last_paddle_done_at
-                            .map_or(true, |t| t.elapsed() >= Duration::from_millis(110));
-                    let full_scan_cooldown_ok = paddle_breather_ok
-                        && (is_locked
-                            || region.height <= 480
-                            || last_full_ocr_at
-                                .map_or(true, |t| t.elapsed() >= Duration::from_millis(180)));
+                    let full_scan_cooldown_ok = is_locked
+                        || region.height <= 480
+                        || last_full_ocr_at
+                            .map_or(true, |t| t.elapsed() >= Duration::from_millis(180));
                     if full_scan_cooldown_ok {
                         let exclude_rects = collect_self_ui_rects(&app, &overlay_capsule_rect);
                         let cap_region = region.clone();
@@ -544,11 +548,17 @@ impl PipelineManager {
                                 };
 
                                 let recheck_due = empty_recheck_at.is_some_and(|at| Instant::now() >= at);
-                                let changed = if is_probe {
-                                    diff >= cfg.ocr_diff_threshold.max(4.5) || row_diff >= 8.5
-                                } else {
-                                    recheck_due || diff >= cfg.ocr_diff_threshold || row_diff >= 5.5
-                                };
+                                let paddle_gap_ok = !is_paddle_mode
+                                    || recheck_due
+                                    || row_diff >= 6.5
+                                    || last_paddle_done_at
+                                        .map_or(true, |t| t.elapsed() >= Duration::from_millis(100));
+                                let changed = paddle_gap_ok
+                                    && if is_probe {
+                                        diff >= cfg.ocr_diff_threshold.max(4.5) || row_diff >= 8.5
+                                    } else {
+                                        recheck_due || diff >= cfg.ocr_diff_threshold || row_diff >= 5.5
+                                    };
 
                                 if changed {
                                     empty_recheck_at = None;
