@@ -1,14 +1,14 @@
 # GameLiveDub — Dịch & Lồng tiếng Game Trực tiếp cho Windows
 
-**GameLiveDub** là ứng dụng Windows mã nguồn mở (MIT) viết bằng **Rust + Tauri v2 (Edge WebView2)**, hỗ trợ **dịch phụ đề trực tiếp trên màn hình (PP-OCRv5 AI offline / Windows OCR / Vision)** và **nghe & lồng tiếng giọng nói trong game (WASAPI Loopback + TTS)**.
+**GameLiveDub** là ứng dụng Windows mã nguồn mở (MIT) viết bằng **Rust + Tauri v2 (Edge WebView2)**, hỗ trợ **dịch phụ đề trực tiếp trên màn hình (PP-OCRv6 Small AI offline / Windows OCR / Vision)** và **nghe & lồng tiếng giọng nói trong game (WASAPI Loopback + TTS)**.
 
-> **Yêu cầu cấu hình:** Vì bộ nhận chữ **PP-OCRv5 AI** mặc định chạy trực tiếp bằng CPU song song với game, máy cần **CPU hơi khỏe / đa nhân ổn trở lên** để vừa chơi game nặng vừa nhận chữ nhanh và ít độ trễ. Nếu máy CPU yếu bị chậm hoặc giật khi gánh game, bạn nên bấm **`F10` (Khoanh vùng)** giữ đúng dải sub nhỏ dưới đáy, hoặc đổi sang **Windows OCR** trong cài đặt app.
+> **Yêu cầu cấu hình:** Vì bộ nhận chữ **PP-OCRv6 Small AI** mặc định chạy trực tiếp bằng CPU song song với game, máy cần **CPU hơi khỏe / đa nhân ổn** để vừa chơi game nặng vừa nhận chữ nhanh và ít độ trễ. Nếu máy CPU yếu bị chậm hoặc giật khi gánh game, bạn nên bấm **`F10` (Khoanh vùng)** giữ đúng dải sub nhỏ dưới đáy, hoặc đổi sang **Windows OCR** trong cài đặt app.
 
 ---
 
 ## Tính năng chính
 
-- **PP-OCRv5 AI nhúng sẵn offline (mặc định):** Nhận chữ trực tiếp trong bộ nhớ với mô hình ONNX thuần Rust (`pure-onnx-ocr`), hỗ trợ Tiếng Anh, Tiếng Nhật, Tiếng Trung, Tiếng Hàn và Latin; có thêm tùy chọn **Windows OCR** (`Windows.Media.Ocr`), **Gemini Vision**, **OpenAI Vision**.
+- **PP-OCRv6 Small AI nhúng sẵn offline (mặc định):** Nhận chữ trực tiếp trong bộ nhớ với mô hình ONNX thuần Rust (`pure-onnx-ocr`), hỗ trợ **50 ngôn ngữ** chung 1 bộ model (Anh, Nhật, Trung, Hàn, Nga, Việt/Latin...); có thêm tùy chọn **Windows OCR** (`Windows.Media.Ocr`), **Gemini Vision**, **OpenAI Vision**.
 - **Tự nhận diện & khóa vùng phụ đề theo từng game:** Tự học vùng phụ đề sau 5 câu cùng vị trí (chịu được 1 dòng lạ xen kẽ), tự lọc HUD/logo/biển số góc màn hình, giữ khóa vùng riêng theo từng cửa sổ game khi Alt+Tab, kèm nút **Dò lại Sub** / **Reset mặc định**.
 - **Chụp màn hình GDI cắt vùng trực tiếp & tối ưu tốc độ:** Chụp đúng vùng cần quét, biên dịch tối ưu tốc độ (`opt-level = 3`), giãn nhịp thông minh khi màn hình trống để giảm tải CPU.
 - **Dịch & Lồng tiếng miễn phí 100% (`Google Translate` + `Google TTS` qua `rodio`):**
@@ -57,10 +57,10 @@ Nếu Windows hiện thông báo *"Smart App Control blocked an app that may be 
 ## Lưu ý khi dùng với game (GTA 5, game 3D Fullscreen)
 
 - **Nếu Overlay không hiện đè lên game:** Vào phần cài đặt đồ họa (*Graphics / Display*) trong game, chuyển **Screen Type** từ *Fullscreen* sang **Windowed Borderless** (*Không viền*). Ở chế độ *Exclusive Fullscreen*, Windows không thể vẽ cửa sổ overlay đè lên trên game.
-- **Nếu chơi game nặng trên CPU yếu:** Vì `PP-OCRv5 AI` chạy bằng CPU song song với game, hãy bấm `F10` để khoanh cố định vùng phụ đề hẹp ở cạnh dưới màn hình (giảm diện tích quét nhiều lần), hoặc đổi **Công nghệ OCR** sang `Windows OCR` để giảm tải CPU.
+- **Nếu chơi game nặng trên CPU yếu:** Vì `PP-OCRv6 Small AI` chạy bằng CPU song song với game, hãy bấm `F10` để khoanh cố định vùng phụ đề hẹp ở cạnh dưới màn hình (giảm diện tích quét nhiều lần), hoặc đổi **Công nghệ OCR** sang `Windows OCR` để giảm tải CPU.
 
 ---
 
 ## Privacy Policy
 
-GameLiveDub does not collect, store, or transmit telemetry or personal user data to the developer. Screen OCR runs locally on your device (`PP-OCRv5` ONNX / `Windows.Media.Ocr`) unless you explicitly select a cloud Vision engine; text or audio is only sent to external translation/TTS/AI services configured by you (such as Google Translate/TTS or user-supplied API keys). No settings or dialogue logs are persisted to disk after the app exits.
+GameLiveDub does not collect, store, or transmit telemetry or personal user data to the developer. Screen OCR runs locally on your device (`PP-OCRv6 Small` ONNX / `Windows.Media.Ocr`) unless you explicitly select a cloud Vision engine; text or audio is only sent to external translation/TTS/AI services configured by you (such as Google Translate/TTS or user-supplied API keys). No settings or dialogue logs are persisted to disk after the app exits.
