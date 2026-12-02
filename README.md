@@ -2,7 +2,9 @@
 
 **GameLiveDub** là ứng dụng Windows mã nguồn mở (MIT) viết bằng **Rust + Tauri v2 (Edge WebView2)**, hỗ trợ **dịch phụ đề trực tiếp trên màn hình (PP-OCR AI offline / Windows OCR / Vision)** và **nghe & lồng tiếng giọng nói trong game (WASAPI Loopback + TTS)**.
 
-> **Yêu cầu cấu hình:** Vì bộ nhận chữ **PP-OCR AI** mặc định chạy trực tiếp bằng CPU song song với game, máy cần **CPU hơi khỏe / đa nhân ổn** để vừa chơi game nặng vừa nhận chữ nhanh và ít độ trễ. Nếu máy CPU yếu bị chậm hoặc giật khi gánh game, bạn nên bấm **`F10` (Khoanh vùng)** giữ đúng dải sub nhỏ dưới đáy, hoặc đổi sang **Windows OCR** trong cài đặt app.
+> **Yêu cầu cấu hình & Khuyến nghị ngôn ngữ:**
+> - **Hỗ trợ tốt nhất cho game Tiếng Anh:** Khuyến khích bạn chỉnh ngôn ngữ phụ đề trong game sang **Tiếng Anh (`English`)** và để ngôn ngữ nguồn là Tiếng Anh để đạt tốc độ nhận chữ nhanh nhất, ít lỗi ký tự nhất (dùng model nhận diện chuyên biệt cho Tiếng Anh `en_PP-OCRv5` nhẹ chỉ `7.48 MB` kèm bộ lọc sửa lỗi OCR chuyên dụng) và bản dịch sang Tiếng Việt tự nhiên nhất.
+> - **CPU hơi khỏe:** Vì bộ nhận chữ **PP-OCR AI** mặc định chạy trực tiếp bằng CPU song song với game, máy cần **CPU hơi khỏe / đa nhân ổn** để vừa chơi game nặng vừa nhận chữ nhanh và ít độ trễ. Nếu máy CPU yếu bị chậm hoặc giật khi gánh game, bạn nên bấm **`F10` (Khoanh vùng)** giữ đúng dải sub nhỏ dưới đáy, hoặc đổi sang **Windows OCR** trong cài đặt app.
 
 ---
 
@@ -56,6 +58,7 @@ Nếu Windows hiện thông báo *"Smart App Control blocked an app that may be 
 
 ## Lưu ý khi dùng với game (GTA 5, game 3D Fullscreen)
 
+- **Ưu tiên để ngôn ngữ game là Tiếng Anh:** App tối ưu sâu nhất cho phụ đề **Tiếng Anh** (từ lọc HUD/biển số 3D, sửa lỗi ký tự OCR tới tách cụm thoại chuẩn), nên hãy chuyển phụ đề game sang Tiếng Anh để dịch mượt và ít trễ nhất.
 - **Nếu Overlay không hiện đè lên game:** Vào phần cài đặt đồ họa (*Graphics / Display*) trong game, chuyển **Screen Type** từ *Fullscreen* sang **Windowed Borderless** (*Không viền*). Ở chế độ *Exclusive Fullscreen*, Windows không thể vẽ cửa sổ overlay đè lên trên game.
 - **Nếu chơi game nặng trên CPU yếu:** Vì `PP-OCR AI` chạy bằng CPU song song với game, hãy bấm `F10` để khoanh cố định vùng phụ đề hẹp ở cạnh dưới màn hình (giảm diện tích quét nhiều lần), hoặc đổi **Công nghệ OCR** sang `Windows OCR` để giảm tải CPU.
 
