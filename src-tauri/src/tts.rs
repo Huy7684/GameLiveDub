@@ -276,7 +276,7 @@ async fn fetch_mp3_cached(
 
     let resp = client
         .get("https://translate.google.com/translate_tts")
-        .timeout(Duration::from_millis(2500))
+        .timeout(Duration::from_millis(1500))
         .query(&[
             ("ie", "UTF-8"),
             ("tl", lang),

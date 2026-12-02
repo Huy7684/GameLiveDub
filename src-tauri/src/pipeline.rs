@@ -466,14 +466,14 @@ impl PipelineManager {
                                 }
                             };
 
-                            if diff >= cfg.ocr_diff_threshold || row_diff >= 8.5 {
-                                // Fast Wait-for-Stability: abrupt subtitle pops (row_diff >= 14) run OCR immediately;
-                                // gentle fade-ins wait a single 35ms frame so weak CPUs save extra captures.
+                            if diff >= cfg.ocr_diff_threshold || row_diff >= 7.5 {
+                                // Fast Wait-for-Stability: normal subtitle pops (row_diff >= 10.5) run OCR immediately;
+                                // only gentle fades wait a single 35ms frame.
                                 let mut cur_w = w;
                                 let mut cur_h = h;
                                 let mut cur_rgba = rgba;
                                 let mut cur_luma = luma;
-                                if !is_probe && row_diff < 14.0 {
+                                if !is_probe && row_diff < 10.5 {
                                     tokio::time::sleep(Duration::from_millis(35)).await;
                                     if !stop_flag.load(Ordering::Relaxed) {
                                         let settle_region = region.clone();
@@ -569,9 +569,9 @@ impl PipelineManager {
                     }
                 }
 
-                // Back off gently when moving empty scenery triggers heavy OCR so weak CPUs don't overheat/throttle
-                let adaptive_wait = if empty_ocr_streak >= 2 && last_ocr_ms >= 90 {
-                    interval + Duration::from_millis((last_ocr_ms / 2).min(180))
+                // Back off gently only after 5+ consecutive empty scenery scans so brief dialogue pauses stay snappy
+                let adaptive_wait = if empty_ocr_streak >= 5 && last_ocr_ms >= 90 {
+                    interval + Duration::from_millis((last_ocr_ms / 3).min(80))
                 } else {
                     interval
                 };

@@ -374,6 +374,11 @@ pub fn select_subtitle_lines_multi<'a>(
                 return true;
             }
             let line = cluster[0];
+            let left_norm = line.x / img_w;
+            let cx = (line.x + line.width * 0.5) / img_w;
+            if left_norm < 0.07 && cx < 0.44 {
+                return false;
+            }
             if !line.text.is_ascii() {
                 return true;
             }

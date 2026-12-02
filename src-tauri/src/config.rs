@@ -128,7 +128,7 @@ impl Default for AppConfig {
             capture_mode: "screen_ocr".into(),
             ocr_engine: "paddle_ocr".into(),
             ocr_interval_ms: 100,
-            ocr_diff_threshold: 3.8,
+            ocr_diff_threshold: 3.2,
             ocr_region: OcrRegion::default(),
             auto_subtitle_mode: true,
             auto_lock_subtitle_band: true,
