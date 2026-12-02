@@ -181,26 +181,29 @@ pub fn mean_luma_diff(a: &[u8], b: &[u8]) -> f32 {
     sum as f32 / a.len() as f32
 }
 
-/// Detects localized single-line subtitle changes on any horizontal row of the 96x32 luma grid,
-/// even when total whole-box mean diff is tiny (< 1.5).
+/// Detects localized single-line subtitle changes on any horizontal row of the 96x48 luma grid,
+/// measuring peak 24-column (~25% width) window diff so short 1–3 word centered subtitles still trigger OCR.
 pub fn peak_row_luma_diff(a: &[u8], b: &[u8]) -> f32 {
     const GW: usize = 96;
+    const WIN: usize = 24;
     if a.len() != b.len() || a.len() < GW {
         return 255.0;
     }
-    let mut max_row = 0.0f32;
+    let mut max_win = 0.0f32;
     for (ra, rb) in a.chunks_exact(GW).zip(b.chunks_exact(GW)) {
-        let row_sum: u64 = ra
-            .iter()
-            .zip(rb.iter())
-            .map(|(&x, &y)| x.abs_diff(y) as u64)
-            .sum();
-        let row_mean = row_sum as f32 / GW as f32;
-        if row_mean > max_row {
-            max_row = row_mean;
+        for start in (0..=GW - WIN).step_by(8) {
+            let win_sum: u64 = ra[start..start + WIN]
+                .iter()
+                .zip(rb[start..start + WIN].iter())
+                .map(|(&x, &y)| x.abs_diff(y) as u64)
+                .sum();
+            let win_mean = win_sum as f32 / WIN as f32;
+            if win_mean > max_win {
+                max_win = win_mean;
+            }
         }
     }
-    max_row
+    max_win
 }
 
 #[derive(Debug, Clone)]
@@ -350,7 +353,7 @@ pub fn select_subtitle_lines_multi<'a>(
 
                 // Drop corner watermarks, top-left radar/objective boxes, top-right HUD stats, and corner tags
                 if is_narrow
-                    && ((cy > 0.76 && (left_norm > 0.68 || right_norm < 0.30))
+                    && ((cy > 0.76 && (left_norm > 0.78 || right_norm < 0.22))
                         || (cy < 0.22
                             && ((left_norm < 0.10 && right_norm < 0.42)
                                 || (left_norm > 0.62 && right_norm > 0.85)
@@ -413,7 +416,7 @@ pub fn select_subtitle_lines_multi<'a>(
             let alpha = line.text.chars().filter(|c| c.is_ascii_alphabetic()).count();
             let has_lower = line.text.chars().any(|c| c.is_ascii_lowercase());
             let has_punct = line.text.chars().any(|c| matches!(c, '.' | ',' | '!' | '?' | ';' | ':'));
-            if alpha < 12 && !has_punct {
+            if alpha < 5 && !has_punct {
                 return false;
             }
             if !has_lower && line.width < img_w * 0.32 && !has_punct {
@@ -488,7 +491,8 @@ pub fn select_subtitle_lines_multi<'a>(
         }
     }
 
-    // Reject isolated 1-word/short ASCII prop chips like "DEL" or "EXIT" even near the bottom edge
+    // Reject isolated 1-letter / tiny prop chips like "DEL" or "EXIT" near the bottom edge,
+    // while keeping real short dialogue words like "Run", "No", "Wait", "Stop", "WATCH OUT".
     if !best.is_empty() && best.iter().all(|l| l.text.is_ascii()) {
         let total_alpha: usize = best
             .iter()
@@ -502,7 +506,7 @@ pub fn select_subtitle_lines_multi<'a>(
                 .chars()
                 .any(|c| matches!(c, '.' | ',' | '!' | '?' | ';' | ':'))
         });
-        if (total_alpha < 5 && !any_punct) || (!any_lower && total_alpha <= 10 && !any_punct) {
+        if (total_alpha < 2 && !any_punct) || (!any_lower && total_alpha <= 4 && !any_punct) {
             return Vec::new();
         }
     }

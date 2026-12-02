@@ -202,6 +202,7 @@ pub struct RecentTextDeduplicator {
     cooldown: Duration,
     max_history: usize,
     history: VecDeque<(String, Instant, i32)>,
+    first_empty_at: Option<Instant>,
 }
 
 impl RecentTextDeduplicator {
@@ -211,6 +212,15 @@ impl RecentTextDeduplicator {
             cooldown: Duration::from_secs_f32(cooldown_secs),
             max_history,
             history: VecDeque::with_capacity(max_history),
+            first_empty_at: None,
+        }
+    }
+
+    /// Marks that an OCR scan saw no subtitle on screen. If the screen stays empty for >= 450ms
+    /// before the next subtitle appears, active-line history clears so repeated phrases translate again.
+    pub fn note_empty_frame(&mut self) {
+        if self.first_empty_at.is_none() {
+            self.first_empty_at = Some(Instant::now());
         }
     }
 
@@ -232,6 +242,13 @@ impl RecentTextDeduplicator {
             return None;
         }
         let now = Instant::now();
+        if self
+            .first_empty_at
+            .take()
+            .is_some_and(|t| t.elapsed() >= Duration::from_millis(450))
+        {
+            self.history.clear();
+        }
 
         let cleaned_chars = cleaned.chars().count();
         for (prev, ts, prev_q) in &self.history {
@@ -275,6 +292,7 @@ impl RecentTextDeduplicator {
 
     pub fn clear(&mut self) {
         self.history.clear();
+        self.first_empty_at = None;
     }
 }
 

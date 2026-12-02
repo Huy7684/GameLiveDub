@@ -90,8 +90,8 @@ impl AutoSubtitleTracker {
 
     fn should_probe_full_band(&self) -> bool {
         self.locked_norm.is_some()
-            && self.last_sub_at.elapsed() >= Duration::from_millis(5000)
-            && self.last_probe_at.elapsed() >= Duration::from_millis(4500)
+            && self.last_sub_at.elapsed() >= Duration::from_millis(3500)
+            && self.last_probe_at.elapsed() >= Duration::from_millis(3500)
     }
 
     fn mark_probe_run(&mut self) {
@@ -163,17 +163,17 @@ impl AutoSubtitleTracker {
         if matching.len() >= LOCK_STREAK_REQUIRED as usize {
             let min_y0 = matching.iter().map(|b| b.0).fold(f32::INFINITY, f32::min);
             let max_y1 = matching.iter().map(|b| b.1).fold(0.0f32, f32::max);
-            let mut lo = (min_y0 - 0.08).clamp(0.0, 1.0);
-            let mut hi = (max_y1 + 0.06).clamp(0.0, 1.0);
-            if hi - lo < 0.26 {
-                let extra = (0.26 - (hi - lo)) * 0.5;
+            let mut lo = (min_y0 - 0.10).clamp(0.0, 1.0);
+            let mut hi = (max_y1 + 0.08).clamp(0.0, 1.0);
+            if hi - lo < 0.30 {
+                let extra = (0.30 - (hi - lo)) * 0.5;
                 lo = (lo - extra).clamp(0.0, 1.0);
                 hi = (hi + extra).clamp(0.0, 1.0);
-                if hi - lo < 0.26 {
+                if hi - lo < 0.30 {
                     if lo == 0.0 {
-                        hi = 0.26f32.min(1.0);
+                        hi = 0.30f32.min(1.0);
                     } else {
-                        lo = (hi - 0.26).max(0.0);
+                        lo = (hi - 0.30).max(0.0);
                     }
                 }
             }
@@ -242,7 +242,7 @@ impl PipelineManager {
             stop_flag: Arc::new(AtomicBool::new(true)),
             ocr_reset: Arc::new(AtomicBool::new(false)),
             target_hwnd: Arc::new(AtomicU64::new(0)),
-            dedup: Arc::new(Mutex::new(RecentTextDeduplicator::new(0.85, 12.0, 14))),
+            dedup: Arc::new(Mutex::new(RecentTextDeduplicator::new(0.85, 6.0, 14))),
         }
     }
 
@@ -506,9 +506,9 @@ impl PipelineManager {
                                 };
 
                                 let changed = if is_probe {
-                                    diff >= cfg.ocr_diff_threshold.max(4.5) || row_diff >= 9.5
+                                    diff >= cfg.ocr_diff_threshold.max(4.5) || row_diff >= 8.5
                                 } else {
-                                    diff >= cfg.ocr_diff_threshold || row_diff >= 7.5
+                                    diff >= cfg.ocr_diff_threshold || row_diff >= 5.5
                                 };
 
                                 if changed {
@@ -601,6 +601,7 @@ impl PipelineManager {
                                         }
                                         Ok(_) => {
                                             let ocr_ms = t0.elapsed().as_millis() as u64;
+                                            dedup.lock().note_empty_frame();
                                             if let Some((leftover, seen_at)) = pending_stable.take() {
                                                 if seen_at.elapsed() < Duration::from_millis(450) {
                                                     if let Some(delta_text) =
