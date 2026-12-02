@@ -16,97 +16,99 @@
     .wrap {
       width: 100%;
       height: 100%;
-      padding: 24px 28px;
+      padding: 18px 24px;
       display: flex;
       align-items: flex-end;
       justify-content: center;
     }
     .capsule {
       width: fit-content;
-      min-width: 240px;
+      min-width: 180px;
       max-width: 100%;
       max-height: 100%;
-      padding: 12px 22px;
-      border-radius: 16px;
-      background: rgba(15, 17, 23, 0.78);
-      backdrop-filter: blur(18px) saturate(140%);
-      -webkit-backdrop-filter: blur(18px) saturate(140%);
-      border: 1px solid rgba(255, 255, 255, 0.12);
-      box-shadow:
-        inset 0 1px 0 rgba(255, 255, 255, 0.14),
-        0 12px 30px rgba(0, 0, 0, 0.48);
+      padding: 8px 18px;
+      border-radius: 12px;
+      background: rgba(8, 10, 14, 0.68);
+      backdrop-filter: blur(14px) saturate(130%);
+      -webkit-backdrop-filter: blur(14px) saturate(130%);
+      border: 1px solid rgba(255, 255, 255, 0.08);
+      box-shadow: 0 8px 24px rgba(0, 0, 0, 0.42);
       text-align: center;
       overflow: hidden;
       transition:
-        transform 0.24s cubic-bezier(0.28, 1.32, 0.54, 1),
-        opacity 0.22s ease,
-        border-color 0.22s ease,
-        box-shadow 0.22s ease;
+        transform 0.2s cubic-bezier(0.22, 1, 0.36, 1),
+        opacity 0.2s ease,
+        border-color 0.2s ease,
+        box-shadow 0.2s ease;
     }
     .capsule.idle {
       border-radius: 999px;
-      padding: 9px 18px;
+      padding: 6px 13px;
       min-width: 0;
+      background: rgba(14, 16, 22, 0.72);
+      border-color: rgba(255, 255, 255, 0.14);
+      box-shadow:
+        inset 0 1px 0 rgba(255, 255, 255, 0.14),
+        0 8px 22px rgba(0, 0, 0, 0.44);
     }
     .capsule.unlocked {
-      border-color: rgba(255, 255, 255, 0.24);
       cursor: grab;
       touch-action: none;
     }
     .capsule.unlocked:hover {
-      border-color: rgba(96, 165, 250, 0.65);
+      border-color: rgba(96, 165, 250, 0.55);
       box-shadow:
-        inset 0 1px 0 rgba(255, 255, 255, 0.22),
-        0 12px 30px rgba(0, 0, 0, 0.52),
-        0 0 0 1px rgba(96, 165, 250, 0.25);
+        inset 0 1px 0 rgba(255, 255, 255, 0.2),
+        0 10px 26px rgba(0, 0, 0, 0.5);
     }
     .capsule.unlocked.dragging {
       cursor: grabbing;
-      transform: scale(0.99);
-      border-color: rgba(96, 165, 250, 0.85);
+      transform: scale(0.985);
+      border-color: rgba(96, 165, 250, 0.8);
     }
     .capsule.pop {
-      animation: pop-in 0.26s cubic-bezier(0.28, 1.32, 0.54, 1);
+      animation: pop-in 0.22s cubic-bezier(0.22, 1, 0.36, 1);
     }
     @keyframes pop-in {
-      from { opacity: 0.35; transform: scale(0.97) translateY(6px); }
+      from { opacity: 0.4; transform: scale(0.98) translateY(4px); }
       to { opacity: 1; transform: scale(1) translateY(0); }
     }
     .idle-hint {
       display: flex;
       align-items: center;
       justify-content: center;
-      gap: 10px;
-      color: rgba(241, 245, 249, 0.92);
-      font-size: 13px;
+      gap: 8px;
+      color: rgba(241, 245, 249, 0.9);
+      font-size: 12px;
       font-weight: 500;
-      letter-spacing: 0.01em;
       white-space: nowrap;
     }
-    .grip-icon {
-      display: inline-flex;
-      opacity: 0.55;
+    .live-dot {
+      width: 6px;
+      height: 6px;
+      border-radius: 50%;
+      background: #38bdf8;
+      box-shadow: 0 0 8px rgba(56, 189, 248, 0.8);
       flex-shrink: 0;
     }
     .kbd-pill {
       display: inline-flex;
       align-items: center;
-      gap: 5px;
-      padding: 2px 8px;
+      padding: 1.5px 7px;
       border-radius: 999px;
-      background: rgba(255, 255, 255, 0.11);
-      border: 1px solid rgba(255, 255, 255, 0.16);
-      font-size: 11.5px;
+      background: rgba(255, 255, 255, 0.12);
+      border: 1px solid rgba(255, 255, 255, 0.14);
+      font-size: 11px;
       font-weight: 600;
       color: #ffffff;
     }
     .orig {
-      color: rgba(203, 213, 225, 0.82);
-      font-size: 13px;
+      color: rgba(210, 218, 230, 0.76);
+      font-size: 12.5px;
       font-weight: 400;
-      line-height: 1.32;
-      margin-bottom: 5px;
-      text-shadow: 0 1px 4px rgba(0, 0, 0, 0.85);
+      line-height: 1.3;
+      margin-bottom: 3px;
+      text-shadow: 0 1px 3px rgba(0, 0, 0, 0.95);
       overflow: hidden;
       display: -webkit-box;
       -webkit-line-clamp: 2;
@@ -116,9 +118,11 @@
       color: #ffffff;
       font-size: 18px;
       font-weight: 600;
-      line-height: 1.38;
+      line-height: 1.35;
       letter-spacing: -0.005em;
-      text-shadow: 0 1px 6px rgba(0, 0, 0, 0.9);
+      text-shadow:
+        0 1px 2px rgba(0, 0, 0, 0.98),
+        0 2px 10px rgba(0, 0, 0, 0.85);
       overflow: hidden;
       display: -webkit-box;
       -webkit-line-clamp: 6;
@@ -130,15 +134,9 @@
   <div class="wrap">
     <div class="capsule idle unlocked" id="capsule">
       <div class="idle-hint" id="idle-hint">
-        <span class="grip-icon" aria-hidden="true">
-          <svg width="10" height="14" viewBox="0 0 10 14" fill="currentColor">
-            <circle cx="2.5" cy="2.5" r="1.3"/><circle cx="7.5" cy="2.5" r="1.3"/>
-            <circle cx="2.5" cy="7" r="1.3"/><circle cx="7.5" cy="7" r="1.3"/>
-            <circle cx="2.5" cy="11.5" r="1.3"/><circle cx="7.5" cy="11.5" r="1.3"/>
-          </svg>
-        </span>
-        <span>Kéo đặt vào vị trí phụ đề</span>
-        <span class="kbd-pill">F11 Khóa</span>
+        <span class="live-dot" aria-hidden="true"></span>
+        <span>Kéo đặt phụ đề</span>
+        <span class="kbd-pill">F11 Ẩn</span>
       </div>
       <div class="orig" id="orig" style="display:none;"></div>
       <div class="trans" id="trans" style="display:none;"></div>
@@ -155,21 +153,28 @@
     const transEl = document.getElementById("trans");
     const win = getCurrentWindow();
     let hideTimer = null;
+    let windowHideTimer = null;
     let locked = false;
     let showOrig = true;
     let baseFont = 18;
     let hasActiveSub = false;
-    let bgAlpha = 0.78;
+    let bgAlpha = 0.68;
 
     function showIdleState() {
       hasActiveSub = false;
       clearTimeout(hideTimer);
+      clearTimeout(windowHideTimer);
       origEl.style.display = "none";
       transEl.style.display = "none";
       if (locked) {
         idleHint.style.display = "none";
         capsule.style.opacity = "0";
         capsule.style.transform = "scale(0.96) translateY(4px)";
+        windowHideTimer = setTimeout(() => {
+          if (locked && !hasActiveSub) {
+            invoke("hide_overlay_window").catch(() => {});
+          }
+        }, 220);
       } else {
         capsule.classList.add("idle");
         idleHint.style.display = "flex";
@@ -186,8 +191,8 @@
       capsule.classList.toggle("unlocked", !locked);
       transEl.style.fontSize = `${baseFont}px`;
       origEl.style.fontSize = `${Math.max(11, baseFont - 4)}px`;
-      bgAlpha = Math.max(0.28, Math.min(0.95, (cfg.bg_opacity || 175) / 255));
-      capsule.style.background = `rgba(15, 17, 23, ${bgAlpha})`;
+      bgAlpha = Math.max(0.24, Math.min(0.95, (cfg.bg_opacity || 168) / 255));
+      capsule.style.background = `rgba(8, 10, 14, ${bgAlpha})`;
       if (!hasActiveSub) {
         showIdleState();
       }
@@ -205,8 +210,10 @@
     listen("subtitle", (ev) => {
       const s = ev.payload;
       hasActiveSub = true;
+      clearTimeout(windowHideTimer);
       capsule.classList.remove("idle");
       idleHint.style.display = "none";
+      capsule.style.background = `rgba(8, 10, 14, ${bgAlpha})`;
 
       origEl.textContent = showOrig ? (s.original_text || "") : "";
       origEl.style.display = origEl.textContent ? "-webkit-box" : "none";

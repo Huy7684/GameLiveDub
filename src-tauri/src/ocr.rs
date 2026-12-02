@@ -390,7 +390,7 @@ pub fn select_subtitle_lines_multi<'a>(
         });
     }
 
-    clusters
+    let mut best = clusters
         .into_iter()
         .max_by(|a, b| {
             let score = |cluster: &Vec<&'a OcrLineBox>| -> f32 {
@@ -420,7 +420,61 @@ pub fn select_subtitle_lines_multi<'a>(
             };
             score(a).total_cmp(&score(b))
         })
-        .unwrap_or_default()
+        .unwrap_or_default();
+
+    // Strip in-world ALL-CAPS prop/shirt/wall labels (e.g. "SANTC PEF", "ANTOS PERRO")
+    // when mixed-case sentence dialogue exists in the same vertical band.
+    if best.len() > 1 {
+        if let Some(main_line) = best
+            .iter()
+            .filter(|l| {
+                l.text.chars().any(|c| c.is_ascii_lowercase())
+                    && l.text.chars().filter(|c| c.is_alphabetic()).count() >= 5
+            })
+            .max_by_key(|l| l.text.chars().filter(|c| c.is_alphabetic()).count())
+            .copied()
+        {
+            let main_cx = (main_line.x + main_line.width * 0.5) / img_w;
+            best.retain(|l| {
+                let is_ascii = l.text.is_ascii();
+                let has_lower = l.text.chars().any(|c| c.is_ascii_lowercase());
+                let alpha = l.text.chars().filter(|c| c.is_alphabetic()).count();
+                let has_punct = l
+                    .text
+                    .chars()
+                    .any(|c| matches!(c, '.' | ',' | '!' | '?' | ';' | ':'));
+                if is_ascii && !has_lower && !has_punct && alpha <= 18 {
+                    return false;
+                }
+                let cx = (l.x + l.width * 0.5) / img_w;
+                if !has_lower && (cx - main_cx).abs() > 0.24 {
+                    return false;
+                }
+                true
+            });
+        }
+    }
+
+    // Reject isolated 1-word/short ASCII prop chips like "DEL" or "EXIT" even near the bottom edge
+    if !best.is_empty() && best.iter().all(|l| l.text.is_ascii()) {
+        let total_alpha: usize = best
+            .iter()
+            .map(|l| l.text.chars().filter(|c| c.is_ascii_alphabetic()).count())
+            .sum();
+        let any_lower = best
+            .iter()
+            .any(|l| l.text.chars().any(|c| c.is_ascii_lowercase()));
+        let any_punct = best.iter().any(|l| {
+            l.text
+                .chars()
+                .any(|c| matches!(c, '.' | ',' | '!' | '?' | ';' | ':'))
+        });
+        if (total_alpha < 5 && !any_punct) || (!any_lower && total_alpha <= 10 && !any_punct) {
+            return Vec::new();
+        }
+    }
+
+    best
 }
 
 /// Fits a subtitle capture region tightly around detected subtitle lines inside `scan_region`.
@@ -1624,5 +1678,43 @@ mod tests {
             ocr_readability_score("I'm sure it's fine now.")
                 > ocr_readability_score("|'m sur3 _ ~ < it")
         );
+    }
+
+    #[test]
+    fn spatial_filter_strips_inworld_allcaps_props_next_to_dialogue_and_del() {
+        let scan = OcrRegion {
+            left: 192,
+            top: 54,
+            width: 1536,
+            height: 1015,
+        };
+        let mixed = vec![
+            OcrLineBox {
+                text: "SANTC PEF".into(),
+                x: 610.0,
+                y: 890.0,
+                width: 140.0,
+                height: 22.0,
+            },
+            OcrLineBox {
+                text: "I am that kind of person!".into(),
+                x: 560.0,
+                y: 945.0,
+                width: 410.0,
+                height: 26.0,
+            },
+        ];
+        let kept = select_subtitle_lines(&mixed, &scan, true, None);
+        assert_eq!(kept.len(), 1);
+        assert_eq!(kept[0].text, "I am that kind of person!");
+
+        let del_only = vec![OcrLineBox {
+            text: "DEL".into(),
+            x: 720.0,
+            y: 860.0,
+            width: 65.0,
+            height: 22.0,
+        }];
+        assert!(select_subtitle_lines(&del_only, &scan, true, None).is_empty());
     }
 }

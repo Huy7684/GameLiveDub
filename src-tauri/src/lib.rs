@@ -43,7 +43,14 @@ fn center_overlay_for_monitor(app: &AppHandle, cfg: &mut AppConfig) {
         let mw = mon.size().width as i32;
         let mh = mon.size().height as i32;
         cfg.overlay.x = mx + ((mw - w) / 2).max(0);
-        cfg.overlay.y = my + (mh - 260 - (mh / 14)).max(0);
+        cfg.overlay.y = my + (mh - 260 - 44).max(0);
+    }
+}
+
+#[tauri::command]
+fn hide_overlay_window(app: AppHandle) {
+    if let Some(ov) = app.get_webview_window("overlay") {
+        let _ = ov.hide();
     }
 }
 
@@ -650,6 +657,7 @@ pub fn run() {
             reset_subtitle_tracker,
             reset_all_settings,
             preview_overlay,
+            hide_overlay_window,
             test_voice_and_overlay,
             check_latest_release,
             open_releases_page,
