@@ -23,32 +23,70 @@ pub fn normalize_text(text: &str) -> String {
         .to_string()
 }
 
-/// Repairs frequent Windows OCR confusions on thin white game fonts (`I` -> `l` or `|`).
+/// Repairs frequent OCR confusions on thin white game fonts (`I` -> `l` or `|`, `0` -> `O`, etc.),
+/// including tokens with surrounding quotes or trailing punctuation.
 pub fn fix_ocr_english_glitches(text: &str) -> String {
     let mut words: Vec<String> = Vec::new();
     for raw in text.split_whitespace() {
         let mut w = raw.replace('|', "I");
-        let lower = w.to_ascii_lowercase();
-        let fixed = match lower.as_str() {
-            "l" => Some("I".to_string()),
-            "l'm" | "l’m" => Some("I'm".to_string()),
-            "l'll" | "l’ll" => Some("I'll".to_string()),
-            "l've" | "l’ve" => Some("I've".to_string()),
-            "l'd" | "l’d" => Some("I'd".to_string()),
-            "lt's" | "lt’s" => Some(if w.starts_with('L') { "It's" } else { "it's" }.to_string()),
-            "lt" => Some("it".to_string()),
-            "lsn't" | "lsn’t" => Some("isn't".to_string()),
-            "lf" => Some(if w.starts_with('L') { "If" } else { "if" }.to_string()),
-            "ln" => Some(if w.starts_with('L') { "In" } else { "in" }.to_string()),
-            "ls" => Some(if w.starts_with('L') { "Is" } else { "is" }.to_string()),
-            _ => None,
-        };
-        if let Some(rep) = fixed {
-            w = rep;
-        } else if let Some(rest) = w.strip_prefix("l'") {
-            w = format!("I'{rest}");
-        } else if let Some(rest) = w.strip_prefix("l’") {
-            w = format!("I'{rest}");
+        let lead_len = w
+            .char_indices()
+            .find(|(_, c)| !matches!(c, '"' | '\'' | '‘' | '“' | '(' | '['))
+            .map(|(i, _)| i)
+            .unwrap_or(w.len());
+        let trail_start = w
+            .char_indices()
+            .rev()
+            .find(|(_, c)| !matches!(c, '.' | ',' | '!' | '?' | ';' | ':' | '"' | '\'' | '’' | '”' | ')' | ']'))
+            .map(|(i, c)| i + c.len_utf8())
+            .unwrap_or(lead_len);
+
+        if lead_len < trail_start {
+            let lead = &w[..lead_len];
+            let core = &w[lead_len..trail_start];
+            let trail = &w[trail_start..];
+            let lower = core.to_ascii_lowercase();
+            let fixed = match lower.as_str() {
+                "l" => Some("I".to_string()),
+                "l'm" | "l’m" | "1'm" | "1’m" => Some("I'm".to_string()),
+                "l'll" | "l’ll" | "1'll" | "1’ll" => Some("I'll".to_string()),
+                "l've" | "l’ve" | "1've" | "1’ve" => Some("I've".to_string()),
+                "l'd" | "l’d" | "1'd" | "1’d" => Some("I'd".to_string()),
+                "lt's" | "lt’s" | "1t's" | "1t’s" => {
+                    Some(if core.starts_with('L') { "It's" } else { "it's" }.to_string())
+                }
+                "lt'd" | "lt’d" => {
+                    Some(if core.starts_with('L') { "It'd" } else { "it'd" }.to_string())
+                }
+                "lt'll" | "lt’ll" => {
+                    Some(if core.starts_with('L') { "It'll" } else { "it'll" }.to_string())
+                }
+                "lt" => Some(if core.starts_with('L') { "It" } else { "it" }.to_string()),
+                "lsn't" | "lsn’t" => Some("isn't".to_string()),
+                "lf" => Some(if core.starts_with('L') { "If" } else { "if" }.to_string()),
+                "ln" => Some(if core.starts_with('L') { "In" } else { "in" }.to_string()),
+                "lnto" => Some(if core.starts_with('L') { "Into" } else { "into" }.to_string()),
+                "ls" => Some(if core.starts_with('L') { "Is" } else { "is" }.to_string()),
+                "thls" => Some(if core.starts_with('T') { "This" } else { "this" }.to_string()),
+                "wlth" => Some(if core.starts_with('W') { "With" } else { "with" }.to_string()),
+                "tne" => Some(if core.starts_with('T') { "The" } else { "the" }.to_string()),
+                "y0u" => Some(if core.starts_with('Y') { "You" } else { "you" }.to_string()),
+                "d0n't" | "d0n’t" => {
+                    Some(if core.starts_with('D') { "Don't" } else { "don't" }.to_string())
+                }
+                "n0t" => Some("not".to_string()),
+                "kn0w" => Some("know".to_string()),
+                "w1ll" => Some("will".to_string()),
+                "st1ll" => Some("still".to_string()),
+                _ => None,
+            };
+            if let Some(rep) = fixed {
+                w = format!("{lead}{rep}{trail}");
+            } else if let Some(rest) = core.strip_prefix("l'") {
+                w = format!("{lead}I'{rest}{trail}");
+            } else if let Some(rest) = core.strip_prefix("l’") {
+                w = format!("{lead}I'{rest}{trail}");
+            }
         }
         words.push(w);
     }
@@ -163,7 +201,7 @@ pub struct RecentTextDeduplicator {
     threshold: f32,
     cooldown: Duration,
     max_history: usize,
-    history: VecDeque<(String, Instant)>,
+    history: VecDeque<(String, Instant, i32)>,
 }
 
 impl RecentTextDeduplicator {
@@ -179,6 +217,16 @@ impl RecentTextDeduplicator {
     /// Returns `Some(text_to_translate)` with incremental/scrolled prefixes stripped,
     /// or `None` if duplicate/noise.
     pub fn accept_or_extract_delta(&mut self, text: &str) -> Option<String> {
+        self.accept_or_extract_delta_with_quality(text, 0)
+    }
+
+    /// Same as `accept_or_extract_delta`, but also allows emitting an updated frame when OCR
+    /// readability improves noticeably (fixing an earlier garbled read of the same subtitle).
+    pub fn accept_or_extract_delta_with_quality(
+        &mut self,
+        text: &str,
+        quality: i32,
+    ) -> Option<String> {
         let cleaned = normalize_text(text);
         if !is_meaningful_text(&cleaned, 2) {
             return None;
@@ -186,12 +234,15 @@ impl RecentTextDeduplicator {
         let now = Instant::now();
 
         let cleaned_chars = cleaned.chars().count();
-        for (prev, ts) in &self.history {
+        for (prev, ts, prev_q) in &self.history {
             if now.duration_since(*ts) <= self.cooldown {
                 // Never drop a sentence as "duplicate" if it grew noticeably longer than the previous frame
-                // (e.g. long subtitle finishing fade-in or typewriter reveal).
+                // OR if the new OCR pass produced a clearly cleaner read of the same line.
                 let grew_longer = cleaned_chars > prev.chars().count() + 3;
+                let cleaner_upgrade =
+                    quality > *prev_q + 5 && cleaned_chars + 2 >= prev.chars().count();
                 if !grew_longer
+                    && !cleaner_upgrade
                     && (text_similarity(&cleaned, prev) >= self.threshold
                         || (cleaned.split_whitespace().count() >= 3
                             && word_overlap_similarity(&cleaned, prev) >= 0.78))
@@ -203,7 +254,7 @@ impl RecentTextDeduplicator {
 
         // Check most recent line within 6s for typewriter/scrolling continuation
         let mut to_emit = cleaned.clone();
-        if let Some((last_prev, ts)) = self.history.back() {
+        if let Some((last_prev, ts, _)) = self.history.back() {
             if now.duration_since(*ts) <= Duration::from_secs(6) {
                 if let Some(delta) = strip_seen_overlap(last_prev, &cleaned) {
                     if !is_meaningful_text(&delta, 3) {
@@ -218,7 +269,7 @@ impl RecentTextDeduplicator {
             self.history.pop_front();
         }
         // Store full `cleaned` so subsequent lines also match full scroll context cleanly
-        self.history.push_back((cleaned, now));
+        self.history.push_back((cleaned, now, quality));
         Some(to_emit)
     }
 
@@ -272,16 +323,26 @@ mod tests {
             fix_ocr_english_glitches("l'm sure lt's fine, | know. Lt's go."),
             "I'm sure it's fine, I know. It's go."
         );
+        assert_eq!(
+            fix_ocr_english_glitches("\"l'm ready,\" tne guard said, \"lf y0u are.\""),
+            "\"I'm ready,\" the guard said, \"if you are.\""
+        );
     }
 
     #[test]
-    fn dedup_suppresses_reordered_ocr_box_spam() {
+    fn dedup_allows_cleaner_ocr_upgrade_and_suppresses_reordered_spam() {
         let mut d = RecentTextDeduplicator::new(0.85, 12.0, 14);
         assert_eq!(
-            d.accept_or_extract_delta("To consume medicinal plants.").as_deref(),
+            d.accept_or_extract_delta_with_quality("T0 consume med|cinal plants.", 40)
+                .as_deref(),
+            Some("T0 consume med|cinal plants.")
+        );
+        assert_eq!(
+            d.accept_or_extract_delta_with_quality("To consume medicinal plants.", 72)
+                .as_deref(),
             Some("To consume medicinal plants.")
         );
-        assert!(d.accept_or_extract_delta("To consume plants medicinal").is_none());
-        assert!(d.accept_or_extract_delta("plants. To consume medicinal").is_none());
+        assert!(d.accept_or_extract_delta_with_quality("To consume plants medicinal", 70).is_none());
+        assert!(d.accept_or_extract_delta_with_quality("plants. To consume medicinal", 70).is_none());
     }
 }

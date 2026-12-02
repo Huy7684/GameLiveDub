@@ -1027,11 +1027,13 @@ pub fn isolate_high_contrast_text_rgba(rgba: &[u8], width: u32, height: u32) -> 
     out
 }
 
-/// Scores OCR output cleanliness: rewards multi-letter words & letters, penalizes noisy punctuation.
+/// Scores OCR output cleanliness: rewards multi-letter words & letters, penalizes noisy punctuation
+/// and common thin-font OCR character confusions (e.g. `l` instead of `I`, digits inside English words).
 pub fn ocr_readability_score(text: &str) -> i32 {
     let mut score = 0i32;
     for tok in text.split_whitespace() {
         let alpha = tok.chars().filter(|c| c.is_alphabetic()).count() as i32;
+        let digits = tok.chars().filter(|c| c.is_ascii_digit()).count() as i32;
         let junk = tok
             .chars()
             .filter(|c| matches!(c, '|' | '~' | '^' | '_' | '`' | '\\' | '<' | '>'))
@@ -1042,8 +1044,62 @@ pub fn ocr_readability_score(text: &str) -> i32 {
         } else if alpha == 1 && tok.chars().count() == 1 && !matches!(tok, "I" | "a" | "A") {
             score -= 2;
         }
+        let lower = tok.to_ascii_lowercase();
+        if matches!(
+            lower.as_str(),
+            "l" | "l'm" | "l’m" | "l'll" | "l’ll" | "l've" | "l’ve" | "l'd" | "l’d" | "lt's"
+                | "lt’s" | "lt" | "lsn't" | "lsn’t" | "lf" | "ln" | "ls"
+        ) {
+            score -= 4;
+        }
+        if alpha > 0 && digits > 0 {
+            let is_ordinal = lower.ends_with("st")
+                || lower.ends_with("nd")
+                || lower.ends_with("rd")
+                || lower.ends_with("th");
+            if !is_ordinal {
+                score -= 5;
+            }
+        }
     }
     score
+}
+
+fn has_suspicious_ocr_artifacts(text: &str) -> bool {
+    if text
+        .chars()
+        .any(|c| matches!(c, '|' | '~' | '^' | '_' | '\\' | '<' | '>'))
+    {
+        return true;
+    }
+    for tok in text.split_whitespace() {
+        let trimmed = tok.trim_matches(|c: char| matches!(c, '.' | ',' | '!' | '?' | ';' | ':' | '"' | '(' | ')'));
+        if trimmed.is_empty() {
+            continue;
+        }
+        let low = trimmed.to_ascii_lowercase();
+        if matches!(
+            low.as_str(),
+            "l" | "l'm" | "l’m" | "l'll" | "l’ll" | "l've" | "l’ve" | "l'd" | "l’d" | "lt's"
+                | "lt’s" | "lt" | "lsn't" | "lsn’t" | "lf" | "ln" | "ls" | "tne" | "thls" | "wlth"
+        ) {
+            return true;
+        }
+        if trimmed.is_ascii() {
+            let alpha = trimmed.chars().filter(|c| c.is_ascii_alphabetic()).count();
+            let digits = trimmed.chars().filter(|c| c.is_ascii_digit()).count();
+            if alpha > 0
+                && digits > 0
+                && !(low.ends_with("st")
+                    || low.ends_with("nd")
+                    || low.ends_with("rd")
+                    || low.ends_with("th"))
+            {
+                return true;
+            }
+        }
+    }
+    false
 }
 
 #[derive(Debug, Clone)]
@@ -1130,14 +1186,12 @@ pub fn windows_ocr_rgba(
         });
     }
 
-    // Pass 2: only spend extra OCR passes when Pass 1 looks noisy/weak on small fonts (< 44px);
-    // skip immediately on clean reads so weak CPUs stay ~3x faster.
-    let pass1_has_glitches = pass1_text
-        .chars()
-        .any(|c| matches!(c, '|' | '~' | '^' | '_' | '\\' | '<' | '>'));
-    let pass1_needs_refine = pass1_has_glitches || ocr_readability_score(&pass1_text) < 28;
+    // Pass 2: refine when Pass 1 looks noisy/weak or has common thin-font glitches on small fonts (< 46px);
+    // skip immediately on clean reads so CPUs stay fast.
+    let pass1_needs_refine =
+        has_suspicious_ocr_artifacts(&pass1_text) || ocr_readability_score(&pass1_text) < 28;
     let avg_h = kept.iter().map(|l| l.height).sum::<f32>() / (kept.len() as f32);
-    if pass1_needs_refine && width >= 900 && avg_h > 0.0 && avg_h < 44.0 {
+    if pass1_needs_refine && avg_h > 0.0 && avg_h < 46.0 {
         let min_x = kept.iter().map(|l| l.x).fold(f32::INFINITY, f32::min);
         let min_y = kept.iter().map(|l| l.y).fold(f32::INFINITY, f32::min);
         let max_r = kept
@@ -1149,8 +1203,8 @@ pub fn windows_ocr_rgba(
             .map(|l| l.y + l.height)
             .fold(0.0f32, f32::max);
 
-        let pad_x = (width as f32 * 0.28).max(320.0);
-        let pad_y = 26.0f32;
+        let pad_x = (width as f32 * 0.08).clamp(48.0, 140.0);
+        let pad_y = 16.0f32;
         let cx = ((min_x - pad_x).max(0.0) as u32).min(width.saturating_sub(1));
         let cy = ((min_y - pad_y).max(0.0) as u32).min(height.saturating_sub(1));
         let cr = ((max_r + pad_x).min(width as f32) as u32).clamp(cx + 1, width.max(1));
@@ -1158,7 +1212,7 @@ pub fn windows_ocr_rgba(
         let cw = cr - cx;
         let ch = cb - cy;
 
-        let target_scale = (56.0 / avg_h).clamp(2.0, 2.8);
+        let target_scale = (56.0 / avg_h).clamp(1.6, 2.8);
         if let Some((uw, uh, strip)) =
             crop_and_upscale_sharpen_rgba(&rgba, width, height, cx, cy, cw, ch, target_scale)
         {
@@ -1167,7 +1221,10 @@ pub fn windows_ocr_rgba(
             candidates.push(pass1_text.clone());
 
             if let Ok(pass2_lines) = windows_ocr_lines(strip, uw, uh, source_lang.clone()) {
-                let mut ordered: Vec<&OcrLineBox> = pass2_lines.iter().collect();
+                let mut ordered: Vec<&OcrLineBox> = pass2_lines
+                    .iter()
+                    .filter(|l| !l.text.trim().is_empty())
+                    .collect();
                 sort_ocr_lines_reading_order(&mut ordered);
                 let t = join_ocr_lines(ordered);
                 if !t.is_empty() {
@@ -1175,7 +1232,10 @@ pub fn windows_ocr_rgba(
                 }
             }
             if let Ok(iso_lines) = windows_ocr_lines(isolated, uw, uh, source_lang) {
-                let mut ordered: Vec<&OcrLineBox> = iso_lines.iter().collect();
+                let mut ordered: Vec<&OcrLineBox> = iso_lines
+                    .iter()
+                    .filter(|l| !l.text.trim().is_empty())
+                    .collect();
                 sort_ocr_lines_reading_order(&mut ordered);
                 let t = join_ocr_lines(ordered);
                 if !t.is_empty() {
@@ -1271,29 +1331,102 @@ async fn run_local_ocr_blocking(
                 let norm_y_range = kept_norm_y_range(&kept, height);
                 let text = join_ocr_lines(kept.iter().copied());
 
-                // Translumo / RSTGameTranslation technique: when PP-OCR looks noisy/weak on a
-                // compact subtitle strip, run high-contrast white-text isolation + Windows OCR and
-                // keep whichever yields the cleaner readability score.
-                let has_glitch = text
-                    .chars()
-                    .any(|c| matches!(c, '|' | '~' | '^' | '_' | '\\' | '<' | '>'));
-                if height <= 420 && !text.is_empty() && (has_glitch || ocr_readability_score(&text) < 18) {
-                    let isolated = isolate_high_contrast_text_rgba(&rgba, width, height);
-                    if let Ok(iso_lines) = windows_ocr_lines(isolated, width, height, lang.clone()) {
-                        let iso_kept = select_subtitle_lines_multi(
-                            &iso_lines,
-                            &scan_region,
-                            spatial,
-                            &exclude_rects,
-                        );
-                        let iso_text = join_ocr_lines(iso_kept.iter().copied());
-                        if !iso_text.is_empty()
-                            && ocr_readability_score(&iso_text) > ocr_readability_score(&text) + 4
+                // Tight-crop refinement: when PP-OCR sees glitches, small fonts on wide frames,
+                // or English text under "auto" (CJK) mode, crop tightly around the detected subtitle
+                // box, upscale + isolate contrast cleanly, and keep the highest-scoring read.
+                if !kept.is_empty() && !text.is_empty() {
+                    let avg_h = kept.iter().map(|l| l.height).sum::<f32>() / (kept.len() as f32);
+                    let suspicious = has_suspicious_ocr_artifacts(&text);
+                    let low_score = ocr_readability_score(&text) < 24;
+                    let small_on_wide = width > 960 && avg_h > 0.0 && avg_h < 30.0;
+                    let auto_ascii = (lang == "auto" || lang.is_empty())
+                        && text.is_ascii()
+                        && text.chars().filter(|c| c.is_ascii_alphabetic()).count() >= 5;
+
+                    if suspicious || low_score || small_on_wide || auto_ascii {
+                        let min_x = kept.iter().map(|l| l.x).fold(f32::INFINITY, f32::min);
+                        let min_y = kept.iter().map(|l| l.y).fold(f32::INFINITY, f32::min);
+                        let max_r = kept
+                            .iter()
+                            .map(|l| l.x + l.width)
+                            .fold(0.0f32, f32::max);
+                        let max_b = kept
+                            .iter()
+                            .map(|l| l.y + l.height)
+                            .fold(0.0f32, f32::max);
+
+                        let pad_x = 42.0f32;
+                        let pad_y = 14.0f32;
+                        let cx = ((min_x - pad_x).max(0.0) as u32).min(width.saturating_sub(1));
+                        let cy = ((min_y - pad_y).max(0.0) as u32).min(height.saturating_sub(1));
+                        let cr =
+                            ((max_r + pad_x).min(width as f32) as u32).clamp(cx + 1, width.max(1));
+                        let cb =
+                            ((max_b + pad_y).min(height as f32) as u32).clamp(cy + 1, height.max(1));
+                        let cw = cr - cx;
+                        let ch = cb - cy;
+
+                        let scale = if avg_h > 0.0 && avg_h < 38.0 {
+                            (48.0 / avg_h.max(14.0)).clamp(1.25, 2.2)
+                        } else {
+                            1.0
+                        };
+
+                        if let Some((uw, uh, crop_rgba)) =
+                            crop_and_upscale_sharpen_rgba(&rgba, width, height, cx, cy, cw, ch, scale)
                         {
-                            let iso_range = kept_norm_y_range(&iso_kept, height).or(norm_y_range);
+                            let mut best_text = text.clone();
+                            let mut best_score = ocr_readability_score(&best_text);
+
+                            if auto_ascii {
+                                if let Ok(en_lines) =
+                                    crate::ocr_paddle::recognize_lines(&crop_rgba, uw, uh, "en")
+                                {
+                                    let mut ordered: Vec<&OcrLineBox> = en_lines
+                                        .iter()
+                                        .filter(|l| !l.text.trim().is_empty())
+                                        .collect();
+                                    sort_ocr_lines_reading_order(&mut ordered);
+                                    let en_text = join_ocr_lines(ordered);
+                                    let en_score = ocr_readability_score(&en_text);
+                                    if !en_text.is_empty() && en_score >= best_score {
+                                        best_text = en_text;
+                                        best_score = en_score;
+                                    }
+                                }
+                            }
+
+                            if suspicious || low_score || small_on_wide {
+                                let isolated = isolate_high_contrast_text_rgba(&crop_rgba, uw, uh);
+                                let win_lang = if auto_ascii {
+                                    "en".to_string()
+                                } else {
+                                    lang.clone()
+                                };
+                                if let Ok(iso_lines) =
+                                    windows_ocr_lines(isolated, uw, uh, win_lang)
+                                {
+                                    let mut ordered: Vec<&OcrLineBox> = iso_lines
+                                        .iter()
+                                        .filter(|l| !l.text.trim().is_empty())
+                                        .collect();
+                                    sort_ocr_lines_reading_order(&mut ordered);
+                                    let iso_text = join_ocr_lines(ordered);
+                                    let iso_score = ocr_readability_score(&iso_text);
+                                    if !iso_text.is_empty()
+                                        && (iso_score > best_score + 2
+                                            || (suspicious
+                                                && !has_suspicious_ocr_artifacts(&iso_text)
+                                                && iso_score >= best_score))
+                                    {
+                                        best_text = iso_text;
+                                    }
+                                }
+                            }
+
                             return Ok(OcrOutcome {
-                                text: iso_text,
-                                norm_y_range: iso_range,
+                                text: best_text,
+                                norm_y_range,
                             });
                         }
                     }
@@ -1743,6 +1876,9 @@ mod tests {
             ocr_readability_score("I'm sure it's fine now.")
                 > ocr_readability_score("|'m sur3 _ ~ < it")
         );
+        assert!(has_suspicious_ocr_artifacts("l'm sure lt's fine."));
+        assert!(has_suspicious_ocr_artifacts("h0w are y0u"));
+        assert!(!has_suspicious_ocr_artifacts("On the 1st and 2nd floor, I am ready."));
     }
 
     #[test]

@@ -28,9 +28,7 @@ pub fn is_available_for_lang(source_lang: &str) -> bool {
 mod imp {
     use super::{OcrLineBox, PaddleScript};
     use image::{DynamicImage, RgbImage};
-    use parking_lot::Mutex;
     use pure_onnx_ocr::{OcrEngine, OcrEngineBuilder, RecCropMode};
-    use std::collections::HashMap;
     use std::sync::{Arc, OnceLock};
 
     static DET_ONNX: &[u8] = include_bytes!("../models/ppocrv6_tiny_det.onnx");
@@ -48,14 +46,12 @@ mod imp {
     static REC_KOREAN_ONNX: &[u8] = include_bytes!("../models/ppocrv5_rec_korean.onnx");
     static REC_KOREAN_YML: &str = include_str!("../models/ppocrv5_rec_korean.yml");
 
-    static ENGINES: OnceLock<Mutex<HashMap<PaddleScript, Arc<OcrEngine>>>> = OnceLock::new();
+    static ENGINE_EN: OnceLock<Result<Arc<OcrEngine>, String>> = OnceLock::new();
+    static ENGINE_CJK: OnceLock<Result<Arc<OcrEngine>, String>> = OnceLock::new();
+    static ENGINE_LATIN: OnceLock<Result<Arc<OcrEngine>, String>> = OnceLock::new();
+    static ENGINE_KO: OnceLock<Result<Arc<OcrEngine>, String>> = OnceLock::new();
 
-    fn get_or_build_engine(script: PaddleScript) -> Result<Arc<OcrEngine>, String> {
-        let map = ENGINES.get_or_init(|| Mutex::new(HashMap::new()));
-        if let Some(existing) = map.lock().get(&script).cloned() {
-            return Ok(existing);
-        }
-
+    fn build_engine(script: PaddleScript) -> Result<Arc<OcrEngine>, String> {
         let (rec_bytes, rec_yml) = match script {
             PaddleScript::English => (REC_EN_ONNX, REC_EN_YML),
             PaddleScript::Cjk => (REC_CJK_ONNX, REC_CJK_YML),
@@ -69,9 +65,9 @@ mod imp {
             .rec_model_bytes(rec_bytes.to_vec())
             .rec_config_yaml(rec_yml)
             .det_postprocess_from_model_config(true)
-            .det_limit_side_len(640)
-            .det_threshold(0.22)
-            .det_box_threshold(0.42)
+            .det_limit_side_len(960)
+            .det_threshold(0.20)
+            .det_box_threshold(0.38)
             .rec_crop_mode(RecCropMode::AxisAligned)
             .inference_threads(
                 std::thread::available_parallelism()
@@ -82,16 +78,22 @@ mod imp {
             .build()
             .map_err(|e| format!("PP-OCR init error: {e}"))?;
 
-        let arc = Arc::new(engine);
-        let mut guard = map.lock();
-        let entry = guard.entry(script).or_insert_with(|| arc.clone());
-        Ok(entry.clone())
+        Ok(Arc::new(engine))
+    }
+
+    fn get_or_build_engine(script: PaddleScript) -> Result<Arc<OcrEngine>, String> {
+        let slot = match script {
+            PaddleScript::English => &ENGINE_EN,
+            PaddleScript::Cjk => &ENGINE_CJK,
+            PaddleScript::Latin => &ENGINE_LATIN,
+            PaddleScript::Korean => &ENGINE_KO,
+        };
+        slot.get_or_init(|| build_engine(script)).clone()
     }
 
     pub fn prewarm(script: PaddleScript) {
         if let Ok(engine) = get_or_build_engine(script) {
-            let _ = engine.warmup(1280, 260);
-            let _ = engine.warmup(1536, 1015);
+            let _ = engine.warmup(960, 180);
         }
     }
 
@@ -126,7 +128,7 @@ mod imp {
         let mut out = Vec::with_capacity(results.len());
         for res in results {
             let trimmed = res.text.trim();
-            if trimmed.is_empty() || res.confidence < 0.35 {
+            if trimmed.is_empty() || res.confidence < 0.32 {
                 continue;
             }
             let mut min_x = f64::INFINITY;

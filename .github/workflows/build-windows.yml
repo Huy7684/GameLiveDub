@@ -97,32 +97,33 @@ jobs:
         with:
           workspaces: src-tauri
 
-      - name: Cache fast PP-OCRv6 Tiny Det + PP-OCRv5 Rec models
+      - name: Cache fast PP-OCRv6 Tiny Det + PP-OCRv5 Rec + Offline VI TTS models
         uses: actions/cache@v4
         with:
           path: src-tauri/models
-          key: ppocr-v6tiny-v5rec-v1
+          key: ppocr-v6tiny-v5rec-vitts-v1
 
-      - name: Download fast PP-OCRv6 Tiny Det + PP-OCRv5 Rec models
+      - name: Download fast PP-OCRv6 Tiny Det + PP-OCRv5 Rec + Offline VI TTS models
         shell: pwsh
         run: |
           New-Item -ItemType Directory -Force src-tauri/models | Out-Null
           $files = @(
-            @{ repo = "PaddlePaddle/PP-OCRv6_tiny_det_onnx"; src = "inference.onnx"; dst = "ppocrv6_tiny_det.onnx" },
-            @{ repo = "PaddlePaddle/PP-OCRv6_tiny_det_onnx"; src = "inference.yml"; dst = "ppocrv6_tiny_det.yml" },
-            @{ repo = "PaddlePaddle/en_PP-OCRv5_mobile_rec_onnx"; src = "inference.onnx"; dst = "ppocrv5_rec_en.onnx" },
-            @{ repo = "PaddlePaddle/en_PP-OCRv5_mobile_rec_onnx"; src = "inference.yml"; dst = "ppocrv5_rec_en.yml" },
-            @{ repo = "PaddlePaddle/PP-OCRv5_mobile_rec_onnx"; src = "inference.onnx"; dst = "ppocrv5_rec_cjk.onnx" },
-            @{ repo = "PaddlePaddle/PP-OCRv5_mobile_rec_onnx"; src = "inference.yml"; dst = "ppocrv5_rec_cjk.yml" },
-            @{ repo = "PaddlePaddle/latin_PP-OCRv5_mobile_rec_onnx"; src = "inference.onnx"; dst = "ppocrv5_rec_latin.onnx" },
-            @{ repo = "PaddlePaddle/latin_PP-OCRv5_mobile_rec_onnx"; src = "inference.yml"; dst = "ppocrv5_rec_latin.yml" },
-            @{ repo = "PaddlePaddle/korean_PP-OCRv5_mobile_rec_onnx"; src = "inference.onnx"; dst = "ppocrv5_rec_korean.onnx" },
-            @{ repo = "PaddlePaddle/korean_PP-OCRv5_mobile_rec_onnx"; src = "inference.yml"; dst = "ppocrv5_rec_korean.yml" }
+            @{ url = "https://huggingface.co/PaddlePaddle/PP-OCRv6_tiny_det_onnx/resolve/main/inference.onnx"; dst = "ppocrv6_tiny_det.onnx" },
+            @{ url = "https://huggingface.co/PaddlePaddle/PP-OCRv6_tiny_det_onnx/resolve/main/inference.yml"; dst = "ppocrv6_tiny_det.yml" },
+            @{ url = "https://huggingface.co/PaddlePaddle/en_PP-OCRv5_mobile_rec_onnx/resolve/main/inference.onnx"; dst = "ppocrv5_rec_en.onnx" },
+            @{ url = "https://huggingface.co/PaddlePaddle/en_PP-OCRv5_mobile_rec_onnx/resolve/main/inference.yml"; dst = "ppocrv5_rec_en.yml" },
+            @{ url = "https://huggingface.co/PaddlePaddle/PP-OCRv5_mobile_rec_onnx/resolve/main/inference.onnx"; dst = "ppocrv5_rec_cjk.onnx" },
+            @{ url = "https://huggingface.co/PaddlePaddle/PP-OCRv5_mobile_rec_onnx/resolve/main/inference.yml"; dst = "ppocrv5_rec_cjk.yml" },
+            @{ url = "https://huggingface.co/PaddlePaddle/latin_PP-OCRv5_mobile_rec_onnx/resolve/main/inference.onnx"; dst = "ppocrv5_rec_latin.onnx" },
+            @{ url = "https://huggingface.co/PaddlePaddle/latin_PP-OCRv5_mobile_rec_onnx/resolve/main/inference.yml"; dst = "ppocrv5_rec_latin.yml" },
+            @{ url = "https://huggingface.co/PaddlePaddle/korean_PP-OCRv5_mobile_rec_onnx/resolve/main/inference.onnx"; dst = "ppocrv5_rec_korean.onnx" },
+            @{ url = "https://huggingface.co/PaddlePaddle/korean_PP-OCRv5_mobile_rec_onnx/resolve/main/inference.yml"; dst = "ppocrv5_rec_korean.yml" },
+            @{ url = "https://huggingface.co/Xenova/mms-tts-vie/resolve/main/onnx/model_quantized.onnx"; dst = "mms_tts_vie.onnx" }
           )
           foreach ($f in $files) {
             $outPath = "src-tauri/models/$($f.dst)"
             if (-not (Test-Path $outPath) -or (Get-Item $outPath).Length -lt 100) {
-              $url = "https://huggingface.co/$($f.repo)/resolve/main/$($f.src)"
+              $url = $f.url
               Write-Host "Downloading $url -> $outPath"
               Invoke-WebRequest -Uri $url -OutFile $outPath -UseBasicParsing
             }

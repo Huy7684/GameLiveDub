@@ -302,7 +302,7 @@ impl TranslatorEngine {
     ) -> Result<String, String> {
         let f1 = self.translate_google_clients5(client, text, src, dst);
         tokio::pin!(f1);
-        match tokio::time::timeout(std::time::Duration::from_millis(110), &mut f1).await {
+        match tokio::time::timeout(std::time::Duration::from_millis(75), &mut f1).await {
             Ok(Ok(res)) if !res.is_empty() => return Ok(res),
             Ok(_) => {
                 if let Ok(res) = self.translate_google_gtx(client, text, src, dst).await {
@@ -312,7 +312,7 @@ impl TranslatorEngine {
                 }
             }
             Err(_) => {
-                // Fire hedged gtx request early (110ms) and continue awaiting the other leg if one fails
+                // Fire hedged gtx request early (75ms) and continue awaiting the other leg if one fails
                 let f2 = self.translate_google_gtx(client, text, src, dst);
                 tokio::pin!(f2);
                 tokio::select! {
@@ -355,7 +355,7 @@ impl TranslatorEngine {
     ) -> Result<String, String> {
         let resp = client
             .get("https://clients5.google.com/translate_a/t")
-            .timeout(std::time::Duration::from_millis(950))
+            .timeout(std::time::Duration::from_millis(750))
             .query(&[
                 ("client", "dict-chrome-ex"),
                 ("sl", src),
@@ -389,7 +389,7 @@ impl TranslatorEngine {
     ) -> Result<String, String> {
         let resp = client
             .get("https://translate.googleapis.com/translate_a/single")
-            .timeout(std::time::Duration::from_millis(950))
+            .timeout(std::time::Duration::from_millis(750))
             .query(&[
                 ("client", "gtx"),
                 ("sl", src),
@@ -529,7 +529,7 @@ impl TranslatorEngine {
 
         let (sys, user) = self.build_llm_prompt(text, cfg);
         let mut last_err = String::from("Gemini Translate failed");
-        for model in candidates.into_iter().take(4) {
+        for model in candidates.into_iter().take(2) {
             let url = format!("{GEMINI_BASE_URL}/models/{model}:generateContent?key={key}");
             let mut gen_cfg = json!({ "temperature": 0.2, "maxOutputTokens": 512 });
             if model.contains("2.5") && !model.contains("pro") {
@@ -540,7 +540,13 @@ impl TranslatorEngine {
                 "contents": [{ "role": "user", "parts": [{ "text": user }] }],
                 "generationConfig": gen_cfg
             });
-            let resp = match client.post(url).json(&payload).send().await {
+            let resp = match client
+                .post(url)
+                .timeout(Duration::from_millis(2800))
+                .json(&payload)
+                .send()
+                .await
+            {
                 Ok(r) => r,
                 Err(e) => {
                     mark_model_cooldown(&scope, &model, Duration::from_secs(30));
@@ -631,7 +637,7 @@ impl TranslatorEngine {
 
         let (sys, user) = self.build_llm_prompt(text, cfg);
         let mut last_err = String::from("LLM Translate failed");
-        for model in candidates.into_iter().take(4) {
+        for model in candidates.into_iter().take(2) {
             let mut payload = json!({
                 "model": model,
                 "temperature": 0.2,
@@ -646,6 +652,7 @@ impl TranslatorEngine {
             }
             let resp = match client
                 .post(format!("{base_url}/chat/completions"))
+                .timeout(Duration::from_millis(2800))
                 .bearer_auth(key)
                 .json(&payload)
                 .send()

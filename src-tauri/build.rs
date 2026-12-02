@@ -1,5 +1,6 @@
 fn main() {
     println!("cargo::rustc-check-cfg=cfg(has_embedded_ppocr)");
+    println!("cargo::rustc-check-cfg=cfg(has_embedded_vi_tts)");
     println!("cargo::rerun-if-changed=models");
 
     let models_dir = std::path::Path::new("models");
@@ -17,6 +18,9 @@ fn main() {
     ];
     if required.iter().all(|f| models_dir.join(f).is_file()) {
         println!("cargo::rustc-cfg=has_embedded_ppocr");
+    }
+    if models_dir.join("mms_tts_vie.onnx").is_file() {
+        println!("cargo::rustc-cfg=has_embedded_vi_tts");
     }
 
     tauri_build::build()

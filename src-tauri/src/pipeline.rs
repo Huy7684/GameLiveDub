@@ -17,8 +17,8 @@ use std::time::{Duration, Instant};
 use tauri::{AppHandle, Emitter};
 use tokio::sync::mpsc;
 
-const LOCK_STREAK_REQUIRED: u32 = 5;
-const TRACKER_HISTORY_WINDOW: usize = 7;
+const LOCK_STREAK_REQUIRED: u32 = 3;
+const TRACKER_HISTORY_WINDOW: usize = 5;
 
 struct WindowScanState {
     tracker: AutoSubtitleTracker,
@@ -90,8 +90,8 @@ impl AutoSubtitleTracker {
 
     fn should_probe_full_band(&self) -> bool {
         self.locked_norm.is_some()
-            && self.last_sub_at.elapsed() >= Duration::from_millis(4500)
-            && self.last_probe_at.elapsed() >= Duration::from_millis(3500)
+            && self.last_sub_at.elapsed() >= Duration::from_millis(5000)
+            && self.last_probe_at.elapsed() >= Duration::from_millis(4500)
     }
 
     fn mark_probe_run(&mut self) {
@@ -294,6 +294,13 @@ impl PipelineManager {
                 crate::ocr_paddle::prewarm_for_lang(&lang);
             });
         }
+        if cfg.dubbing_enabled
+            && cfg.tts_engine != "google_tts"
+            && (cfg.target_lang.is_empty() || cfg.target_lang.eq_ignore_ascii_case("vi"))
+            && crate::tts_offline::is_available()
+        {
+            tauri::async_runtime::spawn_blocking(crate::tts_offline::prewarm);
+        }
         let key = cfg.ai_api_key.trim().to_string();
         if key.is_empty() {
             return;
@@ -374,6 +381,7 @@ impl PipelineManager {
             let mut win_states: HashMap<u64, WindowScanState> = HashMap::new();
             let mut was_focus_paused = false;
             let mut pending_stable: Option<(String, Instant)> = None;
+            let mut last_full_ocr_at: Option<Instant> = None;
             let emit_guard = Arc::new(RealtimeEmitGuard::new());
 
             while !stop_flag.load(Ordering::Relaxed) {
@@ -384,6 +392,7 @@ impl PipelineManager {
                 if ocr_reset.swap(false, Ordering::Relaxed) {
                     win_states.clear();
                     pending_stable = None;
+                    last_full_ocr_at = None;
                 }
 
                 let target_locked = cur_hwnd != 0 || !cfg.target_process.trim().is_empty();
@@ -404,7 +413,7 @@ impl PipelineManager {
 
                 // In Auto Subtitle Mode, each window (`win.hwnd`) keeps its own learned band in RAM
                 // so Alt+Tabbing out to reply to a message never wipes your game's learned lock.
-                let (state_key, active_region, full_band_opt, is_probe) = if cfg.auto_subtitle_mode {
+                let (state_key, active_region, full_band_opt, is_probe, is_locked) = if cfg.auto_subtitle_mode {
                     if let Some(win) =
                         crate::window_focus::find_target_window(cur_hwnd, &cfg.target_process)
                     {
@@ -425,139 +434,121 @@ impl PipelineManager {
 
                         if cfg.auto_lock_subtitle_band && ws.tracker.should_probe_full_band() {
                             ws.tracker.mark_probe_run();
-                            (key, Some(full_band.clone()), Some(full_band), true)
+                            (key, Some(full_band.clone()), Some(full_band), true, false)
                         } else if cfg.auto_lock_subtitle_band {
-                            let (scan, _) = ws.tracker.current_scan_region(&full_band);
-                            (key, Some(scan), Some(full_band), false)
+                            let (scan, locked) = ws.tracker.current_scan_region(&full_band);
+                            (key, Some(scan), Some(full_band), false, locked)
                         } else {
-                            (key, Some(full_band.clone()), Some(full_band), false)
+                            (key, Some(full_band.clone()), Some(full_band), false, false)
                         }
                     } else if cfg.ocr_region.is_valid() {
-                        (0u64, Some(cfg.ocr_region.clone()), None, false)
+                        (0u64, Some(cfg.ocr_region.clone()), None, false, true)
                     } else {
-                        (0u64, None, None, false)
+                        (0u64, None, None, false, false)
                     }
                 } else if cfg.ocr_region.is_valid() {
                     if let Some(ws) = win_states.get_mut(&0) {
                         ws.tracker.reset();
                     }
-                    (0u64, Some(cfg.ocr_region.clone()), None, false)
+                    (0u64, Some(cfg.ocr_region.clone()), None, false, true)
                 } else {
-                    (0u64, None, None, false)
+                    (0u64, None, None, false, false)
                 };
 
                 if let Some(region) = active_region {
-                    let exclude_rects = collect_self_ui_rects(&app);
-                    let cap_region = region.clone();
-                    let cap_res = tokio::task::spawn_blocking(move || ocr::capture_region_rgba(&cap_region)).await;
+                    let full_scan_cooldown_ok = is_locked
+                        || region.height <= 480
+                        || last_full_ocr_at
+                            .map_or(true, |t| t.elapsed() >= Duration::from_millis(130));
+                    if full_scan_cooldown_ok {
+                        let exclude_rects = collect_self_ui_rects(&app);
+                        let cap_region = region.clone();
+                        let cap_res = tokio::task::spawn_blocking(move || ocr::capture_region_rgba(&cap_region)).await;
 
-                    match cap_res {
-                        Ok(Ok((w, h, mut rgba))) => {
-                            ocr::mask_excluded_rects(&mut rgba, w, h, &region, &exclude_rects);
-                            let luma = ocr::downsample_luma(&rgba, w, h);
-                            let (diff, row_diff) = {
-                                let ws = win_states.entry(state_key).or_insert_with(WindowScanState::new);
-                                let ref_luma = if is_probe { &ws.probe_luma } else { &ws.prev_luma };
-                                match ref_luma {
-                                    Some(prev) => (
-                                        ocr::mean_luma_diff(prev, &luma),
-                                        ocr::peak_row_luma_diff(prev, &luma),
-                                    ),
-                                    None => (255.0, 255.0),
-                                }
-                            };
-
-                            if diff >= cfg.ocr_diff_threshold || row_diff >= 7.5 {
-                                {
+                        match cap_res {
+                            Ok(Ok((w, h, mut rgba))) => {
+                                ocr::mask_excluded_rects(&mut rgba, w, h, &region, &exclude_rects);
+                                let luma = ocr::downsample_luma(&rgba, w, h);
+                                let (diff, row_diff) = {
                                     let ws = win_states.entry(state_key).or_insert_with(WindowScanState::new);
-                                    if is_probe {
-                                        ws.probe_luma = Some(luma);
-                                    } else {
-                                        ws.prev_luma = Some(luma);
+                                    let ref_luma = if is_probe { &ws.probe_luma } else { &ws.prev_luma };
+                                    match ref_luma {
+                                        Some(prev) => (
+                                            ocr::mean_luma_diff(prev, &luma),
+                                            ocr::peak_row_luma_diff(prev, &luma),
+                                        ),
+                                        None => (255.0, 255.0),
                                     }
-                                }
-                                let t0 = Instant::now();
+                                };
 
-                                match ocr::run_ocr(&client, rgba, w, h, &cfg, region.clone(), exclude_rects).await {
-                                    Ok(outcome) if !outcome.text.trim().is_empty() => {
-                                        if cfg.auto_lock_subtitle_band {
-                                            if let Some(full_band) = &full_band_opt {
-                                                let ws = win_states.entry(state_key).or_insert_with(WindowScanState::new);
-                                                if ws.tracker.record_observation(
-                                                    &outcome.text,
-                                                    &region,
-                                                    full_band,
-                                                    outcome.norm_y_range,
-                                                    is_probe,
-                                                ) {
-                                                    ws.prev_luma = None;
-                                                    ws.probe_luma = None;
+                                let changed = if is_probe {
+                                    diff >= cfg.ocr_diff_threshold.max(4.5) || row_diff >= 9.5
+                                } else {
+                                    diff >= cfg.ocr_diff_threshold || row_diff >= 7.5
+                                };
+
+                                if changed {
+                                    {
+                                        let ws = win_states.entry(state_key).or_insert_with(WindowScanState::new);
+                                        if is_probe {
+                                            ws.probe_luma = Some(luma);
+                                        } else {
+                                            ws.prev_luma = Some(luma);
+                                        }
+                                    }
+                                    if !is_locked && region.height > 480 {
+                                        last_full_ocr_at = Some(Instant::now());
+                                    }
+                                    let t0 = Instant::now();
+
+                                    match ocr::run_ocr(&client, rgba, w, h, &cfg, region.clone(), exclude_rects).await {
+                                        Ok(outcome) if !outcome.text.trim().is_empty() => {
+                                            if cfg.auto_lock_subtitle_band {
+                                                if let Some(full_band) = &full_band_opt {
+                                                    let ws = win_states.entry(state_key).or_insert_with(WindowScanState::new);
+                                                    if ws.tracker.record_observation(
+                                                        &outcome.text,
+                                                        &region,
+                                                        full_band,
+                                                        outcome.norm_y_range,
+                                                        is_probe,
+                                                    ) {
+                                                        ws.prev_luma = None;
+                                                        ws.probe_luma = None;
+                                                    }
                                                 }
                                             }
-                                        }
-                                        // Typewriter / partial-reveal guard (LunaTranslator / Translumo style):
-                                        // Complete punctuated sentences fire immediately (0ms delay), whereas
-                                        // unfinished prefixes wait up to 140ms if text is actively growing longer.
-                                        let norm_now = normalize_text(&outcome.text);
-                                        let ends_complete = norm_now.ends_with(['.', '!', '?', '…', '。', '！', '？']);
-                                        let ready_to_translate = if ends_complete {
-                                            pending_stable = None;
-                                            Some(norm_now)
-                                        } else if let Some((prev_pending, first_seen)) = &pending_stable {
-                                            let sim = text_similarity(&norm_now, prev_pending);
-                                            let grew = norm_now.chars().count() > prev_pending.chars().count() + 2
-                                                && sim >= 0.55;
-                                            if grew && first_seen.elapsed() < Duration::from_millis(140) {
-                                                pending_stable = Some((norm_now, *first_seen));
-                                                None
-                                            } else {
+                                            // Smart typewriter gate:
+                                            // - Complete punctuated sentences fire immediately (0ms).
+                                            // - Unpunctuated lines wait 1 scan (~45ms); if static, fire immediately,
+                                            //   if actively typing out, wait up to 220ms for the complete line.
+                                            let norm_now = normalize_text(&outcome.text);
+                                            let ends_complete = norm_now.ends_with(['.', '!', '?', '…', '。', '！', '？']);
+                                            let ready_to_translate = if ends_complete {
                                                 pending_stable = None;
                                                 Some(norm_now)
-                                            }
-                                        } else if norm_now.split_whitespace().count() <= 4 {
-                                            // Hold very short unpunctuated fragments 1 scan in case the line is still typing out
-                                            pending_stable = Some((norm_now, Instant::now()));
-                                            None
-                                        } else {
-                                            Some(norm_now)
-                                        };
+                                            } else if let Some((prev_pending, first_seen)) = &pending_stable {
+                                                let sim = text_similarity(&norm_now, prev_pending);
+                                                let grew = norm_now.chars().count() > prev_pending.chars().count() + 1
+                                                    && sim >= 0.50;
+                                                if grew && first_seen.elapsed() < Duration::from_millis(220) {
+                                                    pending_stable = Some((norm_now, *first_seen));
+                                                    None
+                                                } else if sim < 0.50 {
+                                                    pending_stable = Some((norm_now, Instant::now()));
+                                                    None
+                                                } else {
+                                                    pending_stable = None;
+                                                    Some(norm_now)
+                                                }
+                                            } else {
+                                                pending_stable = Some((norm_now, Instant::now()));
+                                                None
+                                            };
 
-                                        if let Some(ready_text) = ready_to_translate {
-                                            if let Some(delta_text) =
-                                                extract_dedup_delta(&dedup, &cfg, &ready_text)
-                                            {
-                                                let my_seq = emit_guard
-                                                    .latest_ocr_seq
-                                                    .fetch_add(1, Ordering::SeqCst)
-                                                    + 1;
-                                                let app_c = app.clone();
-                                                let client_c = client.clone();
-                                                let translator_c = translator.clone();
-                                                let tts_c = tts.clone();
-                                                let cfg_c = cfg.clone();
-                                                let guard_c = emit_guard.clone();
-                                                tauri::async_runtime::spawn(async move {
-                                                    translate_and_emit(
-                                                        &app_c,
-                                                        &client_c,
-                                                        &translator_c,
-                                                        &tts_c,
-                                                        &cfg_c,
-                                                        delta_text,
-                                                        "OCR",
-                                                        t0,
-                                                        Some((&guard_c, my_seq)),
-                                                    )
-                                                    .await;
-                                                });
-                                            }
-                                        }
-                                    }
-                                    Ok(_) => {
-                                        if let Some((leftover, seen_at)) = pending_stable.take() {
-                                            if seen_at.elapsed() < Duration::from_millis(500) {
+                                            if let Some(ready_text) = ready_to_translate {
                                                 if let Some(delta_text) =
-                                                    extract_dedup_delta(&dedup, &cfg, &leftover)
+                                                    extract_dedup_delta(&dedup, &cfg, &ready_text)
                                                 {
                                                     let my_seq = emit_guard
                                                         .latest_ocr_seq
@@ -586,18 +577,52 @@ impl PipelineManager {
                                                 }
                                             }
                                         }
-                                    }
-                                    Err(err) => {
-                                        let _ = app.emit("pipeline-error", format!("OCR error: {err}"));
+                                        Ok(_) => {
+                                            if let Some((leftover, seen_at)) = pending_stable.take() {
+                                                if seen_at.elapsed() < Duration::from_millis(500) {
+                                                    if let Some(delta_text) =
+                                                        extract_dedup_delta(&dedup, &cfg, &leftover)
+                                                    {
+                                                        let my_seq = emit_guard
+                                                            .latest_ocr_seq
+                                                            .fetch_add(1, Ordering::SeqCst)
+                                                            + 1;
+                                                        let app_c = app.clone();
+                                                        let client_c = client.clone();
+                                                        let translator_c = translator.clone();
+                                                        let tts_c = tts.clone();
+                                                        let cfg_c = cfg.clone();
+                                                        let guard_c = emit_guard.clone();
+                                                        tauri::async_runtime::spawn(async move {
+                                                            translate_and_emit(
+                                                                &app_c,
+                                                                &client_c,
+                                                                &translator_c,
+                                                                &tts_c,
+                                                                &cfg_c,
+                                                                delta_text,
+                                                                "OCR",
+                                                                t0,
+                                                                Some((&guard_c, my_seq)),
+                                                            )
+                                                            .await;
+                                                        });
+                                                    }
+                                                }
+                                            }
+                                        }
+                                        Err(err) => {
+                                            let _ = app.emit("pipeline-error", format!("OCR error: {err}"));
+                                        }
                                     }
                                 }
                             }
-                        }
-                        Ok(Err(err)) => {
-                            let _ = app.emit("pipeline-error", format!("Screen capture: {err}"));
-                        }
-                        Err(err) => {
-                            let _ = app.emit("pipeline-error", format!("Capture task error: {err}"));
+                            Ok(Err(err)) => {
+                                let _ = app.emit("pipeline-error", format!("Screen capture: {err}"));
+                            }
+                            Err(err) => {
+                                let _ = app.emit("pipeline-error", format!("Capture task error: {err}"));
+                            }
                         }
                     }
                 }
@@ -696,7 +721,10 @@ fn extract_dedup_delta(
     } else {
         normalized
     };
-    dedup.lock().accept_or_extract_delta(&cleaned)
+    let quality = crate::ocr::ocr_readability_score(&cleaned);
+    dedup
+        .lock()
+        .accept_or_extract_delta_with_quality(&cleaned, quality)
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -711,6 +739,11 @@ async fn translate_and_emit(
     started: Instant,
     guard_ctx: Option<(&Arc<RealtimeEmitGuard>, u64)>,
 ) {
+    if let Some((guard, my_seq)) = guard_ctx {
+        if guard.latest_ocr_seq.load(Ordering::Relaxed) != my_seq {
+            return;
+        }
+    }
     match translator.translate(client, &delta_text, cfg).await {
         Ok(translated) if !translated.trim().is_empty() => {
             if let Some((guard, my_seq)) = guard_ctx {
@@ -800,7 +833,7 @@ mod tests {
     }
 
     #[test]
-    fn tracker_requires_5_distinct_lines_before_locking_and_unlocks_on_shift() {
+    fn tracker_requires_3_distinct_lines_before_locking_and_unlocks_on_shift() {
         let full = full_band_1080p();
         let mut t = AutoSubtitleTracker::new();
 
@@ -810,17 +843,17 @@ mod tests {
         }
         assert!(t.locked_norm.is_none());
 
-        // Hits 2..4 distinct lines still stay unlocked (user noted 2 was too few)
-        for line in [
+        // Hit 2 still stays unlocked
+        assert!(!t.record_observation(
             "Look, we need to move fast now.",
-            "Keep your head down behind the car.",
-            "They are coming down the alley!",
-        ] {
-            assert!(!t.record_observation(line, &full, &full, Some((0.81, 0.88)), false));
-            assert!(t.locked_norm.is_none());
-        }
+            &full,
+            &full,
+            Some((0.81, 0.88)),
+            false
+        ));
+        assert!(t.locked_norm.is_none());
 
-        // 5th distinct line at the same band triggers clean tight lock
+        // 3rd distinct line at the same band triggers clean tight lock
         assert!(t.record_observation(
             "Get inside before anyone spots us!",
             &full,
@@ -845,7 +878,7 @@ mod tests {
     }
 
     #[test]
-    fn tracker_locks_with_5_of_7_despite_transient_outlier() {
+    fn tracker_locks_with_3_of_5_despite_transient_outlier() {
         let full = full_band_1080p();
         let mut t = AutoSubtitleTracker::new();
 
@@ -853,11 +886,9 @@ mod tests {
         assert!(!t.record_observation("Second line comes next.", &full, &full, Some((0.83, 0.88)), false));
         // Transient mission banner / sign near top should not wipe bottom progress
         assert!(!t.record_observation("MISSION PASSED RESIDENTS", &full, &full, Some((0.18, 0.24)), false));
-        assert!(!t.record_observation("Third dialogue line.", &full, &full, Some((0.82, 0.88)), false));
-        assert!(!t.record_observation("Fourth dialogue line!", &full, &full, Some((0.81, 0.87)), false));
         assert!(t.locked_norm.is_none());
 
-        assert!(t.record_observation("Fifth dialogue line locks it.", &full, &full, Some((0.82, 0.89)), false));
+        assert!(t.record_observation("Third dialogue line locks it.", &full, &full, Some((0.82, 0.89)), false));
         let (locked_scan, is_locked) = t.current_scan_region(&full);
         assert!(is_locked);
         assert!(locked_scan.top > full.top + 400);

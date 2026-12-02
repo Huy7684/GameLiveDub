@@ -108,7 +108,7 @@ pub struct AppConfig {
 
     // Live Dubbing (TTS)
     pub dubbing_enabled: bool,
-    pub tts_engine: String, // "google_tts"
+    pub tts_engine: String, // "auto" | "offline_vi" | "google_tts"
     pub tts_volume: u8,     // 0..100
     pub tts_speed: f32,     // 0.8..2.2
     pub interrupt_previous_tts: bool,
@@ -150,7 +150,7 @@ impl Default for AppConfig {
             game_context: String::new(),
             glossary: String::new(),
             dubbing_enabled: true,
-            tts_engine: "google_tts".into(),
+            tts_engine: "auto".into(),
             tts_volume: 90,
             tts_speed: 1.70,
             interrupt_previous_tts: false,

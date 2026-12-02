@@ -8,6 +8,7 @@ mod stt;
 mod text_filter;
 mod translator;
 mod tts;
+mod tts_offline;
 mod window_focus;
 
 use audio::AudioDeviceInfo;

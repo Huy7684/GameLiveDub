@@ -187,8 +187,8 @@
           </div>
           <div class="ios-row">
             <div class="ios-info">
-              <div class="ios-title">Tự khóa dải phụ đề sau 5 câu</div>
-              <div class="ios-sub">Tăng tốc đọc gấp ~3 lần sau khi thấy 5 câu cùng vị trí (Alt+Tab ra ngoài vẫn nhớ)</div>
+              <div class="ios-title">Tự khóa dải phụ đề sau 3 câu</div>
+              <div class="ios-sub">Tăng tốc đọc gấp ~3 lần sau khi thấy 3 câu cùng vị trí (Alt+Tab ra ngoài vẫn nhớ)</div>
             </div>
             <label class="ios-switch"><input type="checkbox" id="auto_lock_subtitle_band" /><span class="slider"></span></label>
           </div>
@@ -318,9 +318,17 @@
           <div class="ios-row">
             <div class="ios-info">
               <div class="ios-title">Bật giọng đọc trực tiếp</div>
-              <div class="ios-sub">Google TTS miễn phí không giới hạn</div>
+              <div class="ios-sub">AI Offline Tiếng Việt (0ms độ trễ mạng) + tự dự phòng Google TTS</div>
             </div>
             <label class="ios-switch"><input type="checkbox" id="dubbing_enabled" /><span class="slider"></span></label>
+          </div>
+          <div class="ios-row">
+            <div class="ios-info"><div class="ios-title">Công nghệ giọng đọc</div></div>
+            <select id="tts_engine" class="ios-select">
+              <option value="auto">Tự động (AI Offline Tiếng Việt / Google)</option>
+              <option value="offline_vi">AI Offline Tiếng Việt (0ms mạng)</option>
+              <option value="google_tts">Google TTS (Online đa ngôn ngữ)</option>
+            </select>
           </div>
           <div class="ios-row">
             <div class="ios-info"><div class="ios-title">Âm lượng (<span id="vol-val">90</span>%)</div></div>
