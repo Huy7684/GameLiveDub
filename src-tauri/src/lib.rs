@@ -252,6 +252,8 @@ async fn apply_auto_detect_for_target(
     // Save the full subtitle scan zone (not one locked narrow line) so subs at varying Y heights never clip
     let scan_band = window_focus::subtitle_scan_band(&target.rect);
     let lang = cfg.source_lang.clone();
+    let use_paddle =
+        cfg.ocr_engine == "paddle_ocr" && crate::ocr_paddle::is_available_for_lang(&lang);
     let exclude_ui = visible_ui_rects(app);
 
     let probe_band = scan_band.clone();
@@ -260,7 +262,7 @@ async fn apply_auto_detect_for_target(
             return String::new();
         };
         ocr::mask_excluded_rects(&mut rgba, w, h, &probe_band, &exclude_ui);
-        let lines = if crate::ocr_paddle::is_available_for_lang(&lang) {
+        let lines = if use_paddle {
             match crate::ocr_paddle::recognize_lines(&rgba, w, h, &lang) {
                 Ok(l) => l,
                 Err(_) => ocr::windows_ocr_lines(rgba, w, h, lang).unwrap_or_default(),

@@ -1031,6 +1031,73 @@ pub fn isolate_high_contrast_text_rgba(rgba: &[u8], width: u32, height: u32) -> 
     out
 }
 
+/// Isolates bright/yellow game subtitle text that has a dark outline or shadow (e.g. GTA V white text
+/// over bright concrete/sky) using an O(W*H) separable 11x11 minimum-luma filter.
+/// Uniform bright backgrounds (pavement, sky, snow) have high local minimums so they turn pure white,
+/// while bright glyph strokes next to a dark outline become crisp black ink on white.
+pub fn extract_outlined_subtitle_rgba(rgba: &[u8], width: u32, height: u32) -> Vec<u8> {
+    let w = width as usize;
+    let h = height as usize;
+    let pixel_cnt = w.saturating_mul(h);
+    if pixel_cnt == 0 || rgba.len() < pixel_cnt * 4 {
+        return rgba.to_vec();
+    }
+
+    let mut lumas = vec![0u8; pixel_cnt];
+    for (i, px) in rgba[..pixel_cnt * 4].chunks_exact(4).enumerate() {
+        lumas[i] = ((px[0] as u32 * 77 + px[1] as u32 * 150 + px[2] as u32 * 29) >> 8) as u8;
+    }
+
+    const R: usize = 5;
+    let mut hmin = vec![255u8; pixel_cnt];
+    for y in 0..h {
+        let row = y * w;
+        for x in 0..w {
+            let x0 = x.saturating_sub(R);
+            let x1 = (x + R).min(w - 1);
+            let mut m = 255u8;
+            for xx in x0..=x1 {
+                let v = lumas[row + xx];
+                if v < m {
+                    m = v;
+                }
+            }
+            hmin[row + x] = m;
+        }
+    }
+
+    let mut out = vec![255u8; pixel_cnt * 4];
+    for y in 0..h {
+        let y0 = y.saturating_sub(R);
+        let y1 = (y + R).min(h - 1);
+        for x in 0..w {
+            let idx = y * w + x;
+            let l = lumas[idx];
+            if l < 162 {
+                continue;
+            }
+            let mut local_min = 255u8;
+            for yy in y0..=y1 {
+                let v = hmin[yy * w + x];
+                if v < local_min {
+                    local_min = v;
+                }
+            }
+            let contrast = l.saturating_sub(local_min);
+            if local_min <= 135 && contrast >= 72 {
+                let t = ((l as f32 - 162.0) / 58.0).clamp(0.0, 1.0);
+                let ink = ((1.0 - t) * 185.0).round() as u8;
+                let d = idx * 4;
+                out[d] = ink;
+                out[d + 1] = ink;
+                out[d + 2] = ink;
+                out[d + 3] = 255;
+            }
+        }
+    }
+    out
+}
+
 /// Scores OCR output cleanliness: rewards multi-letter words & letters, penalizes noisy punctuation
 /// and common thin-font OCR character confusions (e.g. `l` instead of `I`, digits inside English words).
 pub fn ocr_readability_score(text: &str) -> i32 {
@@ -1144,10 +1211,20 @@ pub fn windows_ocr_rgba(
     scan_region: &OcrRegion,
     exclude_rects: &[OcrRegion],
 ) -> Result<OcrOutcome, String> {
-    // If user selected a compact custom box (< 900px wide & < 260px tall), upscale it immediately before Pass 1
+    // Upscale compact subtitle strips immediately before Pass 1 so Windows OCR reads small fonts
+    // cleanly at native speed (~15-25ms) without clipping edge words.
     let (pass1_w, pass1_h, pass1_rgba, scale_used) = if width < 900 && height < 260 {
         if let Some((uw, uh, up)) =
             crop_and_upscale_sharpen_rgba(&rgba, width, height, 0, 0, width, height, 2.0)
+        {
+            let sx = uw as f32 / (width.max(1) as f32);
+            (uw, uh, up, sx)
+        } else {
+            (width, height, rgba.clone(), 1.0)
+        }
+    } else if height <= 420 {
+        if let Some((uw, uh, up)) =
+            crop_and_upscale_sharpen_rgba(&rgba, width, height, 0, 0, width, height, 1.5)
         {
             let sx = uw as f32 / (width.max(1) as f32);
             (uw, uh, up, sx)
@@ -1158,7 +1235,7 @@ pub fn windows_ocr_rgba(
         (width, height, rgba.clone(), 1.0)
     };
 
-    let raw_lines = windows_ocr_lines(pass1_rgba, pass1_w, pass1_h, source_lang.clone())?;
+    let raw_lines = windows_ocr_lines(pass1_rgba.clone(), pass1_w, pass1_h, source_lang.clone())?;
     let lines: Vec<OcrLineBox> = if scale_used > 1.01 {
         raw_lines
             .into_iter()
@@ -1176,19 +1253,63 @@ pub fn windows_ocr_rgba(
     let kept = select_subtitle_lines_multi(&lines, scan_region, spatial_filter, exclude_rects);
     let y_range = kept_norm_y_range(&kept, height);
     let pass1_text = join_ocr_lines(kept.iter().copied());
-    if kept.is_empty() {
+
+    // On compact subtitle strips (or when raw Pass 1 missed/chopped text on bright scenes),
+    // also run Windows OCR on the 11x11 outline-isolated image (~10ms) and keep whichever
+    // yields the cleaner, more complete readability score.
+    let mut best_text = pass1_text.clone();
+    let mut best_y_range = y_range;
+    let should_try_outlined = height <= 420
+        || kept.is_empty()
+        || has_suspicious_ocr_artifacts(&pass1_text)
+        || ocr_readability_score(&pass1_text) < 40;
+
+    if should_try_outlined {
+        let outlined = extract_outlined_subtitle_rgba(&pass1_rgba, pass1_w, pass1_h);
+        if let Ok(out_raw_lines) = windows_ocr_lines(outlined, pass1_w, pass1_h, source_lang.clone()) {
+            let out_lines: Vec<OcrLineBox> = if scale_used > 1.01 {
+                out_raw_lines
+                    .into_iter()
+                    .map(|mut l| {
+                        l.x /= scale_used;
+                        l.y /= scale_used;
+                        l.width /= scale_used;
+                        l.height /= scale_used;
+                        l
+                    })
+                    .collect()
+            } else {
+                out_raw_lines
+            };
+            let out_kept =
+                select_subtitle_lines_multi(&out_lines, scan_region, spatial_filter, exclude_rects);
+            let out_text = join_ocr_lines(out_kept.iter().copied());
+            if !out_text.is_empty()
+                && (best_text.is_empty()
+                    || ocr_readability_score(&out_text) > ocr_readability_score(&best_text) + 2)
+            {
+                best_text = out_text;
+                best_y_range = kept_norm_y_range(&out_kept, height).or(best_y_range);
+            }
+        }
+    }
+
+    if best_text.is_empty() {
         return Ok(OcrOutcome {
-            text: pass1_text,
+            text: best_text,
             norm_y_range: None,
         });
     }
 
-    // Pass 2: refine when Pass 1 looks noisy/weak or has common thin-font glitches on small fonts (< 46px);
-    // skip immediately on clean reads so CPUs stay fast.
+    // Pass 2: refine only if still noisy/weak on small fonts (< 46px)
     let pass1_needs_refine =
-        has_suspicious_ocr_artifacts(&pass1_text) || ocr_readability_score(&pass1_text) < 28;
-    let avg_h = kept.iter().map(|l| l.height).sum::<f32>() / (kept.len() as f32);
-    if pass1_needs_refine && avg_h > 0.0 && avg_h < 46.0 {
+        has_suspicious_ocr_artifacts(&best_text) || ocr_readability_score(&best_text) < 20;
+    let avg_h = kept
+        .iter()
+        .map(|l| l.height)
+        .sum::<f32>()
+        / (kept.len().max(1) as f32);
+    if pass1_needs_refine && !kept.is_empty() && avg_h > 0.0 && avg_h < 46.0 {
         let min_x = kept.iter().map(|l| l.x).fold(f32::INFINITY, f32::min);
         let min_y = kept.iter().map(|l| l.y).fold(f32::INFINITY, f32::min);
         let max_r = kept
@@ -1214,20 +1335,9 @@ pub fn windows_ocr_rgba(
             crop_and_upscale_sharpen_rgba(&rgba, width, height, cx, cy, cw, ch, target_scale)
         {
             let isolated = isolate_high_contrast_text_rgba(&strip, uw, uh);
-            let mut candidates: Vec<String> = Vec::with_capacity(3);
-            candidates.push(pass1_text.clone());
+            let mut candidates: Vec<String> = Vec::with_capacity(2);
+            candidates.push(best_text.clone());
 
-            if let Ok(pass2_lines) = windows_ocr_lines(strip, uw, uh, source_lang.clone()) {
-                let mut ordered: Vec<&OcrLineBox> = pass2_lines
-                    .iter()
-                    .filter(|l| !l.text.trim().is_empty())
-                    .collect();
-                sort_ocr_lines_reading_order(&mut ordered);
-                let t = join_ocr_lines(ordered);
-                if !t.is_empty() {
-                    candidates.push(t);
-                }
-            }
             if let Ok(iso_lines) = windows_ocr_lines(isolated, uw, uh, source_lang) {
                 let mut ordered: Vec<&OcrLineBox> = iso_lines
                     .iter()
@@ -1242,15 +1352,15 @@ pub fn windows_ocr_rgba(
             if let Some(best) = candidates.into_iter().max_by_key(|s| ocr_readability_score(s)) {
                 return Ok(OcrOutcome {
                     text: best,
-                    norm_y_range: y_range,
+                    norm_y_range: best_y_range,
                 });
             }
         }
     }
 
     Ok(OcrOutcome {
-        text: pass1_text,
-        norm_y_range: y_range,
+        text: best_text,
+        norm_y_range: best_y_range,
     })
 }
 
@@ -1456,16 +1566,40 @@ async fn run_windows_ocr_blocking(
 ) -> Result<OcrOutcome, String> {
     let lang = cfg.source_lang.clone();
     let spatial = cfg.smart_subtitle_filter;
+    let paddle_fallback = crate::ocr_paddle::is_available_for_lang(&lang);
     tokio::task::spawn_blocking(move || {
-        windows_ocr_rgba(
+        let backup = if paddle_fallback {
+            Some(rgba.clone())
+        } else {
+            None
+        };
+        match windows_ocr_rgba(
             rgba,
             width,
             height,
-            lang,
+            lang.clone(),
             spatial,
             &scan_region,
             &exclude_rects,
-        )
+        ) {
+            Ok(outcome) => Ok(outcome),
+            Err(win_err) => {
+                if let Some(raw) = backup {
+                    if let Ok(lines) = crate::ocr_paddle::recognize_lines(&raw, width, height, &lang) {
+                        let kept = select_subtitle_lines_multi(
+                            &lines,
+                            &scan_region,
+                            spatial,
+                            &exclude_rects,
+                        );
+                        let norm_y_range = kept_norm_y_range(&kept, height);
+                        let text = join_ocr_lines(kept.iter().copied());
+                        return Ok(OcrOutcome { text, norm_y_range });
+                    }
+                }
+                Err(win_err)
+            }
+        }
     })
     .await
     .map_err(|e| format!("OCR join error: {e}"))?
@@ -1863,6 +1997,37 @@ mod tests {
         // White subtitle stroke becomes dark ink (< 40), dark background becomes white (> 230)
         assert!(iso[0] < 40);
         assert!(iso[40 * 4] > 230);
+    }
+
+    #[test]
+    fn outline_isolator_keeps_outlined_white_text_and_erases_bright_concrete() {
+        // Bright sunlit concrete background (luma ~195) everywhere
+        let w = 24usize;
+        let h = 16usize;
+        let mut rgba = vec![195u8; w * h * 4];
+        for px in rgba.chunks_exact_mut(4) {
+            px[3] = 255;
+        }
+        // Dark outline around (12, 8) and bright white letter center at (12, 8)
+        for dy in -2i32..=2 {
+            for dx in -2i32..=2 {
+                let x = (12 + dx) as usize;
+                let y = (8 + dy) as usize;
+                let d = (y * w + x) * 4;
+                rgba[d] = 25;
+                rgba[d + 1] = 25;
+                rgba[d + 2] = 25;
+            }
+        }
+        let c = (8 * w + 12) * 4;
+        rgba[c] = 245;
+        rgba[c + 1] = 245;
+        rgba[c + 2] = 245;
+
+        let out = extract_outlined_subtitle_rgba(&rgba, w as u32, h as u32);
+        // Concrete corner (0, 0) turns pure white (255); outlined letter center turns dark (< 40)
+        assert_eq!(out[0], 255);
+        assert!(out[c] < 40);
     }
 
     #[test]
