@@ -35,7 +35,7 @@ pub fn split_tts_chunks_fast_first(text: &str, first_max: usize, rest_max: usize
         current.push_str(word);
 
         let ends_clause = word.ends_with([',', '.', '!', '?', ';', '…']);
-        let min_clause = if chunks.is_empty() { 18 } else { 32 };
+        let min_clause = if chunks.is_empty() { 14 } else { 28 };
         if ends_clause && current.chars().count() >= min_clause {
             chunks.push(current.trim().to_string());
             current.clear();
@@ -361,7 +361,7 @@ async fn speak_with_shared(
     player_tx: &Sender<PlayerCmd>,
     cache: &Mp3Cache,
 ) -> Result<(), String> {
-    let chunks = split_tts_chunks_fast_first(text, 48, 130);
+    let chunks = split_tts_chunks_fast_first(text, 36, 125);
     if chunks.is_empty() {
         return Ok(());
     }
@@ -385,8 +385,34 @@ async fn speak_with_shared(
         }));
     }
 
+    let mut iter = handles.into_iter();
+    let Some(first_h) = iter.next() else {
+        return Ok(());
+    };
+    if muted.load(Ordering::Relaxed) || speech_gen.load(Ordering::Relaxed) != my_gen {
+        return Ok(());
+    }
+    let first_bytes = first_h
+        .await
+        .map_err(|e| format!("TTS prefetch join: {e}"))??;
+    if first_bytes.is_empty()
+        || muted.load(Ordering::Relaxed)
+        || speech_gen.load(Ordering::Relaxed) != my_gen
+    {
+        return Ok(());
+    }
+
     let _guard = enqueue_lock.lock().await;
-    for (idx, h) in handles.into_iter().enumerate() {
+    if muted.load(Ordering::Relaxed) || speech_gen.load(Ordering::Relaxed) != my_gen {
+        return Ok(());
+    }
+    let _ = player_tx.send(PlayerCmd::Play {
+        mp3: first_bytes,
+        volume: vol,
+        speed,
+        interrupt: cfg.interrupt_previous_tts,
+    });
+    for h in iter {
         if muted.load(Ordering::Relaxed) || speech_gen.load(Ordering::Relaxed) != my_gen {
             break;
         }
@@ -403,7 +429,7 @@ async fn speak_with_shared(
             mp3: bytes,
             volume: vol,
             speed,
-            interrupt: idx == 0 && cfg.interrupt_previous_tts,
+            interrupt: false,
         });
     }
     Ok(())

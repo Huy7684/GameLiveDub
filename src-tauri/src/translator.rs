@@ -302,7 +302,7 @@ impl TranslatorEngine {
     ) -> Result<String, String> {
         let f1 = self.translate_google_clients5(client, text, src, dst);
         tokio::pin!(f1);
-        match tokio::time::timeout(std::time::Duration::from_millis(75), &mut f1).await {
+        match tokio::time::timeout(std::time::Duration::from_millis(55), &mut f1).await {
             Ok(Ok(res)) if !res.is_empty() => return Ok(res),
             Ok(_) => {
                 if let Ok(res) = self.translate_google_gtx(client, text, src, dst).await {
@@ -312,7 +312,7 @@ impl TranslatorEngine {
                 }
             }
             Err(_) => {
-                // Fire hedged gtx request early (75ms) and continue awaiting the other leg if one fails
+                // Fire hedged gtx request early (55ms) and continue awaiting the other leg if one fails
                 let f2 = self.translate_google_gtx(client, text, src, dst);
                 tokio::pin!(f2);
                 tokio::select! {

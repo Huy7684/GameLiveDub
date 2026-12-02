@@ -1082,13 +1082,6 @@ fn has_suspicious_ocr_artifacts(text: &str) -> bool {
             continue;
         }
         let low = trimmed.to_ascii_lowercase();
-        if matches!(
-            low.as_str(),
-            "l" | "l'm" | "l’m" | "l'll" | "l’ll" | "l've" | "l’ve" | "l'd" | "l’d" | "lt's"
-                | "lt’s" | "lt" | "lsn't" | "lsn’t" | "lf" | "ln" | "ls" | "tne" | "thls" | "wlth"
-        ) {
-            return true;
-        }
         if trimmed.is_ascii() {
             let alpha = trimmed.chars().filter(|c| c.is_ascii_alphabetic()).count();
             let digits = trimmed.chars().filter(|c| c.is_ascii_digit()).count();
@@ -1878,7 +1871,7 @@ mod tests {
             ocr_readability_score("I'm sure it's fine now.")
                 > ocr_readability_score("|'m sur3 _ ~ < it")
         );
-        assert!(has_suspicious_ocr_artifacts("l'm sure lt's fine."));
+        assert!(has_suspicious_ocr_artifacts("|'m sure it's fine."));
         assert!(has_suspicious_ocr_artifacts("h0w are y0u"));
         assert!(!has_suspicious_ocr_artifacts("On the 1st and 2nd floor, I am ready."));
     }
