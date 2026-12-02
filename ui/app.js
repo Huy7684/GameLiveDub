@@ -198,6 +198,7 @@ async function chooseTargetWindow(hwnd, exeName, displayTitle) {
 
 document.getElementById("btn-app-picker").addEventListener("click", async (e) => {
   e.stopPropagation();
+  closeAppleSelectMenu();
   const willOpen = appMenu.hidden;
   if (willOpen) {
     await renderAppMenu(false);
@@ -290,7 +291,164 @@ async function refreshAudioDevices(selectedName) {
     sel.appendChild(opt);
   }
   sel.value = selectedName || "";
+  syncCustomSelect(sel);
 }
+
+// ---------------- Apple Frosted Select Popovers ----------------
+const customSelectMap = new Map();
+let activeSelectPortal = null;
+let activeSelectSource = null;
+
+function closeAppleSelectMenu() {
+  if (activeSelectPortal) {
+    activeSelectPortal.remove();
+    activeSelectPortal = null;
+  }
+  if (activeSelectSource) {
+    const rec = customSelectMap.get(activeSelectSource);
+    if (rec) rec.btn.classList.remove("open");
+    activeSelectSource = null;
+  }
+}
+
+function syncCustomSelect(selectEl) {
+  const rec = customSelectMap.get(selectEl);
+  if (!rec) return;
+  const opt = selectEl.options[selectEl.selectedIndex] || selectEl.options[0];
+  rec.label.textContent = opt ? opt.textContent : "";
+  rec.btn.title = rec.label.textContent;
+}
+
+function syncAllCustomSelects() {
+  for (const sel of customSelectMap.keys()) {
+    syncCustomSelect(sel);
+  }
+}
+
+function openAppleSelectMenu(selectEl, triggerBtn) {
+  if (appMenu) appMenu.hidden = true;
+  if (activeSelectSource === selectEl) {
+    closeAppleSelectMenu();
+    return;
+  }
+  closeAppleSelectMenu();
+
+  const rect = triggerBtn.getBoundingClientRect();
+  const portal = document.createElement("div");
+  portal.className = "apple-select-portal";
+
+  const list = document.createElement("div");
+  list.className = "apple-select-list";
+
+  let selectedItemEl = null;
+  Array.from(selectEl.options).forEach((opt) => {
+    const item = document.createElement("button");
+    item.type = "button";
+    const isSel = opt.value === selectEl.value;
+    item.className = `apple-select-item${isSel ? " selected" : ""}`;
+
+    const span = document.createElement("span");
+    span.className = "apple-select-item-text";
+    span.textContent = opt.textContent;
+
+    const check = document.createElement("span");
+    check.className = "apple-select-check";
+    check.textContent = isSel ? "✓" : "";
+
+    item.append(span, check);
+    item.addEventListener("click", (e) => {
+      e.stopPropagation();
+      if (selectEl.value !== opt.value) {
+        selectEl.value = opt.value;
+        selectEl.dispatchEvent(new Event("change", { bubbles: true }));
+      }
+      syncCustomSelect(selectEl);
+      closeAppleSelectMenu();
+    });
+    if (isSel) selectedItemEl = item;
+    list.appendChild(item);
+  });
+
+  portal.appendChild(list);
+  document.body.appendChild(portal);
+
+  const isLang = Boolean(selectEl.closest(".lang-capsule"));
+  const menuW = Math.min(
+    window.innerWidth - 20,
+    Math.max(Math.round(rect.width), isLang ? 184 : 220)
+  );
+  const left = Math.max(10, Math.min(Math.round(rect.left), window.innerWidth - menuW - 10));
+  portal.style.width = `${menuW}px`;
+  portal.style.left = `${left}px`;
+
+  const spaceBelow = window.innerHeight - rect.bottom - 12;
+  const spaceAbove = rect.top - 12;
+  if (spaceBelow >= 170 || spaceBelow >= spaceAbove) {
+    const maxH = Math.max(110, Math.min(252, Math.floor(spaceBelow - 12)));
+    list.style.maxHeight = `${maxH}px`;
+    portal.style.top = `${Math.round(rect.bottom + 6)}px`;
+  } else {
+    const maxH = Math.max(110, Math.min(252, Math.floor(spaceAbove - 12)));
+    list.style.maxHeight = `${maxH}px`;
+    const menuH = portal.offsetHeight;
+    portal.style.top = `${Math.max(10, Math.round(rect.top - menuH - 6))}px`;
+  }
+
+  triggerBtn.classList.add("open");
+  activeSelectPortal = portal;
+  activeSelectSource = selectEl;
+
+  if (selectedItemEl) {
+    selectedItemEl.scrollIntoView({ block: "nearest" });
+  }
+}
+
+function upgradeAppleSelects() {
+  document.querySelectorAll("select").forEach((sel) => {
+    if (customSelectMap.has(sel)) return;
+    sel.classList.add("native-select-upgraded");
+
+    const btn = document.createElement("button");
+    btn.type = "button";
+    btn.className = "apple-select-btn";
+    if (sel.classList.contains("ios-select")) {
+      btn.classList.add("ios-select");
+    }
+
+    const label = document.createElement("span");
+    label.className = "apple-select-label";
+
+    const chevron = document.createElementNS("http://www.w3.org/2000/svg", "svg");
+    chevron.setAttribute("class", "apple-select-chevron");
+    chevron.setAttribute("viewBox", "0 0 10 10");
+    chevron.setAttribute("fill", "none");
+    chevron.innerHTML =
+      '<path d="M2 3.5L5 6.5L8 3.5" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"/>';
+
+    btn.append(label, chevron);
+    btn.addEventListener("click", (e) => {
+      e.stopPropagation();
+      openAppleSelectMenu(sel, btn);
+    });
+
+    sel.parentNode.insertBefore(btn, sel.nextSibling);
+    customSelectMap.set(sel, { btn, label });
+    syncCustomSelect(sel);
+  });
+}
+
+document.addEventListener("click", (e) => {
+  if (activeSelectPortal && !activeSelectPortal.contains(e.target)) {
+    closeAppleSelectMenu();
+  }
+});
+document.addEventListener("keydown", (e) => {
+  if (e.key === "Escape") closeAppleSelectMenu();
+});
+window.addEventListener("blur", closeAppleSelectMenu);
+document.querySelectorAll(".page").forEach((p) => {
+  p.addEventListener("scroll", closeAppleSelectMenu, { passive: true });
+});
 
 function applyRunStatus(running) {
   const pill = document.getElementById("status-pill");
@@ -360,10 +518,12 @@ function applyConfigFieldsToUi(cfg) {
     document.getElementById("overlay_bg_opacity").value = cfg.overlay.bg_opacity;
     document.getElementById("overlay_width").value = cfg.overlay.width;
   }
+  syncAllCustomSelects();
 }
 
 async function init() {
   moveIndicator(document.querySelector(".tab-btn.active"));
+  upgradeAppleSelects();
 
   currentConfig = await invoke("get_config");
   applyConfigFieldsToUi(currentConfig);
@@ -426,6 +586,8 @@ document.getElementById("btn-swap-lang").addEventListener("click", async () => {
       Array.from(dst.options).some((o) => o.value === oldSrc)) {
     src.value = dst.value;
     dst.value = oldSrc;
+    syncCustomSelect(src);
+    syncCustomSelect(dst);
     await persistConfig();
     setStatus("Đã đổi chiều ngôn ngữ.", "ok");
   }

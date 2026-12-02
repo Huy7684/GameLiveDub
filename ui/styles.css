@@ -211,15 +211,32 @@ html, body {
 
 .page::-webkit-scrollbar,
 .history-feed::-webkit-scrollbar,
-.app-menu-list::-webkit-scrollbar {
-  width: 6px;
+.app-menu-list::-webkit-scrollbar,
+.apple-select-list::-webkit-scrollbar {
+  width: 5px;
+  height: 5px;
+}
+
+.page::-webkit-scrollbar-track,
+.history-feed::-webkit-scrollbar-track,
+.app-menu-list::-webkit-scrollbar-track,
+.apple-select-list::-webkit-scrollbar-track {
+  background: transparent;
 }
 
 .page::-webkit-scrollbar-thumb,
 .history-feed::-webkit-scrollbar-thumb,
-.app-menu-list::-webkit-scrollbar-thumb {
-  background: rgba(255, 255, 255, 0.18);
+.app-menu-list::-webkit-scrollbar-thumb,
+.apple-select-list::-webkit-scrollbar-thumb {
+  background: rgba(255, 255, 255, 0.2);
   border-radius: 999px;
+}
+
+.page::-webkit-scrollbar-thumb:hover,
+.history-feed::-webkit-scrollbar-thumb:hover,
+.app-menu-list::-webkit-scrollbar-thumb:hover,
+.apple-select-list::-webkit-scrollbar-thumb:hover {
+  background: rgba(255, 255, 255, 0.36);
 }
 
 /* Toolbar Frosted Card */
@@ -771,6 +788,159 @@ input:focus, select:focus, textarea:focus {
 }
 
 select option { background: #1c1c1e; color: #ffffff; }
+
+/* Custom Apple Frosted Select Dropdown (replaces ugly Win32 native select popup & white scrollbar) */
+select.native-select-upgraded {
+  display: none !important;
+}
+
+.apple-select-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 6px 10px 6px 11px;
+  border-radius: 9px;
+  border: 1px solid rgba(255, 255, 255, 0.12);
+  background: rgba(0, 0, 0, 0.25);
+  color: #ffffff;
+  font-family: inherit;
+  font-size: 12.5px;
+  font-weight: 500;
+  cursor: pointer;
+  outline: none;
+  max-width: 100%;
+  transition: background 0.14s ease, border-color 0.14s ease;
+}
+
+.apple-select-btn:hover {
+  background: rgba(255, 255, 255, 0.08);
+  border-color: rgba(255, 255, 255, 0.2);
+}
+
+.apple-select-btn.open {
+  border-color: var(--apple-blue);
+  background: rgba(10, 132, 255, 0.12);
+}
+
+.apple-select-btn.ios-select {
+  width: 245px;
+}
+
+.ios-controls .apple-select-btn {
+  max-width: 235px;
+}
+
+.lang-capsule .apple-select-btn {
+  border: none;
+  background: transparent;
+  padding: 4px 8px 4px 9px;
+  font-size: 12px;
+  border-radius: 999px;
+  max-width: 118px;
+  gap: 5px;
+}
+
+.lang-capsule .apple-select-btn:hover,
+.lang-capsule .apple-select-btn.open {
+  background: rgba(255, 255, 255, 0.12);
+  border: none;
+}
+
+.apple-select-label {
+  flex: 1;
+  min-width: 0;
+  text-align: left;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.apple-select-chevron {
+  width: 10px;
+  height: 10px;
+  color: var(--txt-3);
+  flex-shrink: 0;
+  transition: transform 0.18s var(--ease-apple);
+}
+
+.apple-select-btn.open .apple-select-chevron {
+  transform: rotate(180deg);
+  color: var(--txt-1);
+}
+
+.apple-select-portal {
+  position: fixed;
+  z-index: 9999;
+  border-radius: 13px;
+  background: rgba(30, 31, 36, 0.94);
+  backdrop-filter: blur(36px) saturate(180%);
+  -webkit-backdrop-filter: blur(36px) saturate(180%);
+  border: 1px solid rgba(255, 255, 255, 0.15);
+  box-shadow:
+    inset 0 1px 0 rgba(255, 255, 255, 0.14),
+    0 20px 48px rgba(0, 0, 0, 0.62);
+  padding: 5px;
+  animation: select-pop 0.14s var(--ease-apple);
+}
+
+@keyframes select-pop {
+  from { opacity: 0; transform: scale(0.97) translateY(-3px); }
+  to { opacity: 1; transform: scale(1) translateY(0); }
+}
+
+.apple-select-list {
+  max-height: 248px;
+  overflow-y: auto;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  padding-right: 2px;
+}
+
+.apple-select-item {
+  width: 100%;
+  padding: 6.5px 10px;
+  border: none;
+  border-radius: 8px;
+  background: transparent;
+  color: var(--txt-1);
+  font-family: inherit;
+  font-size: 12.5px;
+  text-align: left;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  cursor: pointer;
+  transition: background 0.1s ease;
+}
+
+.apple-select-item:hover {
+  background: rgba(10, 132, 255, 0.24);
+  color: #ffffff;
+}
+
+.apple-select-item.selected {
+  background: rgba(10, 132, 255, 0.16);
+  font-weight: 600;
+  color: #ffffff;
+}
+
+.apple-select-item-text {
+  flex: 1;
+  min-width: 0;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.apple-select-check {
+  color: var(--apple-blue);
+  font-size: 12px;
+  font-weight: 700;
+  flex-shrink: 0;
+}
 
 /* Authentic Apple Blue Slider */
 input[type="range"].apple-slider {
