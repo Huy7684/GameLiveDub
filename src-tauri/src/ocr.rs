@@ -182,16 +182,16 @@ pub fn mean_luma_diff(a: &[u8], b: &[u8]) -> f32 {
 }
 
 /// Detects localized single-line subtitle changes on any horizontal row of the 96x48 luma grid,
-/// measuring peak 24-column (~25% width) window diff so short 1–3 word centered subtitles still trigger OCR.
+/// measuring peak 10-column (~10% width) window diff so short 1–3 word subtitles still trigger OCR.
 pub fn peak_row_luma_diff(a: &[u8], b: &[u8]) -> f32 {
     const GW: usize = 96;
-    const WIN: usize = 24;
+    const WIN: usize = 10;
     if a.len() != b.len() || a.len() < GW {
         return 255.0;
     }
     let mut max_win = 0.0f32;
     for (ra, rb) in a.chunks_exact(GW).zip(b.chunks_exact(GW)) {
-        for start in (0..=GW - WIN).step_by(8) {
+        for start in (0..=GW - WIN).step_by(4) {
             let win_sum: u64 = ra[start..start + WIN]
                 .iter()
                 .zip(rb[start..start + WIN].iter())
@@ -1114,8 +1114,10 @@ pub fn extract_outlined_subtitle_rgba(rgba: &[u8], width: u32, height: u32) -> V
             let g = rgba[d + 1];
             let b = rgba[d + 2];
             let sat = r.max(g).max(b).saturating_sub(r.min(g).min(b));
-            let is_white_sub = l >= 168 && sat <= 78;
-            let is_yellow_sub = r >= 175 && g >= 145 && b <= 135 && l >= 145;
+            // Keep smooth anti-aliased thin strokes (>=136) as well as bright cores so thin glyphs
+            // like i/l/t/apostrophe don't break into jagged fragments.
+            let is_white_sub = l >= 136 && sat <= 85;
+            let is_yellow_sub = r >= 165 && g >= 135 && b <= 135 && l >= 130;
             if !is_white_sub && !is_yellow_sub {
                 continue;
             }
@@ -1127,14 +1129,14 @@ pub fn extract_outlined_subtitle_rgba(rgba: &[u8], width: u32, height: u32) -> V
                 }
             }
             let contrast = l.saturating_sub(local_min);
-            // Catch both crisp dark outlines (<=142, contrast >=68) and bright white cores
-            // over bright floors with semi-transparent drop shadows (<=155, contrast >=55).
-            let outlined_hit = (local_min <= 142 && contrast >= 68)
-                || (l >= 215 && local_min <= 155 && contrast >= 55);
+            // Catch crisp dark outlines, thin anti-aliased strokes next to dark borders, and
+            // bright white cores over bright floors with semi-transparent drop shadows.
+            let outlined_hit = (local_min <= 138 && contrast >= 64)
+                || (l >= 210 && local_min <= 154 && contrast >= 52);
             if outlined_hit {
-                let base_l = if is_yellow_sub { 145.0 } else { 168.0 };
-                let t = ((l as f32 - base_l) / (230.0 - base_l).max(1.0)).clamp(0.0, 1.0);
-                let ink = ((1.0 - t) * 165.0).round() as u8;
+                let base_l = if is_yellow_sub { 126.0 } else { 130.0 };
+                let t = ((l as f32 - base_l) / (234.0 - base_l).max(1.0)).clamp(0.0, 1.0);
+                let ink = ((1.0 - t) * 215.0).round() as u8;
                 out[d] = ink;
                 out[d + 1] = ink;
                 out[d + 2] = ink;
@@ -1173,6 +1175,33 @@ pub fn has_subtitle_ink_band(outlined_rgba: &[u8], width: u32, height: u32) -> b
     }
 
     total_ink >= 90 && active_rows >= 6
+}
+
+/// Samples the center subtitle zone in <0.1ms to check if bright scenery (concrete, sky,
+/// sunlit floor) is present behind the subtitles.
+pub fn strip_has_bright_background(rgba: &[u8], width: u32, height: u32) -> bool {
+    let w = width as usize;
+    let h = height as usize;
+    if w < 32 || h < 16 || rgba.len() < w * h * 4 {
+        return false;
+    }
+    let x0 = (w * 18) / 100;
+    let x1 = ((w * 82) / 100).max(x0 + 1).min(w);
+    let y0 = (h * 45) / 100;
+    let mut total = 0usize;
+    let mut bright = 0usize;
+    for y in (y0..h).step_by(4) {
+        let row = y * w;
+        for x in (x0..x1).step_by(8) {
+            let d = (row + x) * 4;
+            let l = (rgba[d] as u32 * 77 + rgba[d + 1] as u32 * 150 + rgba[d + 2] as u32 * 29) >> 8;
+            total += 1;
+            if l >= 140 {
+                bright += 1;
+            }
+        }
+    }
+    total > 0 && bright * 100 >= total * 22
 }
 
 /// Scores OCR output cleanliness: rewards multi-letter words & letters, penalizes noisy punctuation
@@ -1526,7 +1555,7 @@ async fn run_local_ocr_blocking(
                     || (cand_clean && (cand_score > cur_score + 2 || (cur_bad && cand_score >= cur_score)))
             };
 
-            let outlined_first = if height <= 540 {
+            let outlined_first = if height <= 540 && strip_has_bright_background(&rgba, width, height) {
                 let outlined = extract_outlined_subtitle_rgba(&rgba, width, height);
                 if has_subtitle_ink_band(&outlined, width, height) {
                     Some(outlined)

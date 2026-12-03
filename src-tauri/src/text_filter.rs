@@ -252,6 +252,7 @@ pub struct RecentTextDeduplicator {
     max_history: usize,
     history: VecDeque<(String, Instant, i32)>,
     first_empty_at: Option<Instant>,
+    consecutive_empty: u32,
 }
 
 impl RecentTextDeduplicator {
@@ -262,12 +263,14 @@ impl RecentTextDeduplicator {
             max_history,
             history: VecDeque::with_capacity(max_history),
             first_empty_at: None,
+            consecutive_empty: 0,
         }
     }
 
-    /// Marks that an OCR scan saw no subtitle on screen. If the screen stays empty for >= 450ms
-    /// before the next subtitle appears, active-line history clears so repeated phrases translate again.
+    /// Marks that an OCR scan saw no subtitle on screen. Only clears active-line history after
+    /// >= 3 consecutive empty scans spanning >= 1.8s so momentary OCR blinks never repeat the same line.
     pub fn note_empty_frame(&mut self) {
+        self.consecutive_empty = self.consecutive_empty.saturating_add(1);
         if self.first_empty_at.is_none() {
             self.first_empty_at = Some(Instant::now());
         }
@@ -291,24 +294,29 @@ impl RecentTextDeduplicator {
             return None;
         }
         let now = Instant::now();
-        if self
-            .first_empty_at
-            .take()
-            .is_some_and(|t| t.elapsed() >= Duration::from_millis(450))
-        {
+        let should_clear = self.consecutive_empty >= 3
+            && self
+                .first_empty_at
+                .is_some_and(|t| t.elapsed() >= Duration::from_millis(1800));
+        self.first_empty_at = None;
+        self.consecutive_empty = 0;
+        if should_clear {
             self.history.clear();
         }
 
         let cleaned_chars = cleaned.chars().count();
+        let cleaned_words = cleaned.split_whitespace().count();
         for (prev, ts, prev_q) in &self.history {
             if now.duration_since(*ts) <= self.cooldown {
-                // Never drop a sentence as "duplicate" if it grew noticeably longer than the previous frame
-                // OR if the new OCR pass produced a clearly cleaner read of the same line.
-                let grew_longer = cleaned_chars > prev.chars().count() + 3;
-                let cleaner_upgrade =
-                    quality > *prev_q + 5 && cleaned_chars + 2 >= prev.chars().count();
+                // Only re-emit an already-active line if >= 2 new words appeared, it grew noticeably
+                // longer with new wording, or a genuinely garbled read improved by >= 15 points.
+                let prev_chars = prev.chars().count();
+                let prev_words = prev.split_whitespace().count();
+                let grew_longer = cleaned_words >= prev_words + 2
+                    || (cleaned_chars > prev_chars + 8 && text_similarity(&cleaned, prev) < 0.88);
+                let cleaner_upgrade = quality >= *prev_q + 15 && cleaned_chars + 2 >= prev_chars;
                 let degraded_subset = now.duration_since(*ts) <= Duration::from_secs(4)
-                    && cleaned_chars + 4 < prev.chars().count()
+                    && cleaned_chars + 4 < prev_chars
                     && quality <= *prev_q + 2
                     && is_degraded_subset_of(&cleaned, prev);
                 if degraded_subset {
@@ -317,8 +325,7 @@ impl RecentTextDeduplicator {
                 if !grew_longer
                     && !cleaner_upgrade
                     && (text_similarity(&cleaned, prev) >= self.threshold
-                        || (cleaned.split_whitespace().count() >= 3
-                            && word_overlap_similarity(&cleaned, prev) >= 0.78))
+                        || (cleaned_words >= 3 && word_overlap_similarity(&cleaned, prev) >= 0.78))
                 {
                     return None;
                 }
@@ -349,6 +356,7 @@ impl RecentTextDeduplicator {
     pub fn clear(&mut self) {
         self.history.clear();
         self.first_empty_at = None;
+        self.consecutive_empty = 0;
     }
 }
 
@@ -441,5 +449,24 @@ mod tests {
                 .as_deref(),
             Some("Watch out!")
         );
+    }
+
+    #[test]
+    fn dedup_ignores_brief_empty_blinks_and_minor_punctuation_jitter() {
+        let mut d = RecentTextDeduplicator::new(0.85, 6.0, 14);
+        assert_eq!(
+            d.accept_or_extract_delta_with_quality("Yeah, yeah, yeah, more or less", 60)
+                .as_deref(),
+            Some("Yeah, yeah, yeah, more or less")
+        );
+        // 1-2 empty OCR blinks must NOT clear active history and cause repeats
+        d.note_empty_frame();
+        d.note_empty_frame();
+        assert!(d
+            .accept_or_extract_delta_with_quality("Yeah yeah yeah, more or less!", 66)
+            .is_none());
+        assert!(d
+            .accept_or_extract_delta_with_quality("Yeah, yeah, yeah, more or less...", 62)
+            .is_none());
     }
 }

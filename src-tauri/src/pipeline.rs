@@ -559,7 +559,7 @@ impl PipelineManager {
                                     && if is_probe {
                                         diff >= cfg.ocr_diff_threshold.max(4.5) || row_diff >= 8.5
                                     } else {
-                                        recheck_due || diff >= cfg.ocr_diff_threshold || row_diff >= 5.5
+                                        recheck_due || diff >= cfg.ocr_diff_threshold || row_diff >= 4.5
                                     };
 
                                 if changed {
