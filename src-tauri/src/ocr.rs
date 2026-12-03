@@ -315,7 +315,7 @@ pub fn select_subtitle_lines_multi<'a>(
         if trimmed.chars().count() == 1 && !trimmed.chars().all(|c| c.is_alphanumeric()) {
             continue;
         }
-        if line.height > 0.0 && line.height < 12.0 {
+        if line.height > 0.0 && line.height < 9.0 {
             continue;
         }
 
@@ -406,7 +406,7 @@ pub fn select_subtitle_lines_multi<'a>(
                 .text
                 .chars()
                 .any(|c| matches!(c, '.' | ',' | '!' | '?' | ';' | ':'));
-            if !has_lower && !has_punct && alpha <= 18 && line.width < img_w * 0.24 {
+            if !has_lower && !has_punct && alpha <= 14 && line.width < img_w * 0.20 {
                 return false;
             }
             true
@@ -1389,7 +1389,8 @@ pub fn windows_ocr_rgba(
     // yields the cleaner, more complete readability score.
     let mut best_text = pass1_text.clone();
     let mut best_y_range = y_range;
-    let should_try_outlined = height <= 420
+    let should_try_outlined = height <= 560
+        || (width >= 1000 && height.saturating_mul(100) <= width.saturating_mul(46))
         || kept.is_empty()
         || has_suspicious_ocr_artifacts(&pass1_text)
         || ocr_readability_score(&pass1_text) < 40;
@@ -1579,7 +1580,9 @@ async fn run_local_ocr_blocking(
                     || (cand_clean && (cand_score > cur_score + 2 || (cur_bad && cand_score >= cur_score)))
             };
 
-            let outlined_first = if height <= 540 && strip_has_bright_background(&rgba, width, height) {
+            let is_compact_strip = height <= 560
+                || (width >= 1000 && height.saturating_mul(100) <= width.saturating_mul(46));
+            let outlined_first = if is_compact_strip && strip_has_bright_background(&rgba, width, height) {
                 let outlined = extract_outlined_subtitle_rgba(&rgba, width, height);
                 if has_subtitle_ink_band(&outlined, width, height) {
                     Some(outlined)
@@ -1627,7 +1630,7 @@ async fn run_local_ocr_blocking(
                 //   (e.g. dark-on-light boxes or shadowless subtitles) or if Pass 1 looks clipped/noisy.
                 // - When Pass 1 ran on raw `rgba`, fall back to lightweight Windows OCR + outline rescue if empty.
                 let alpha_cnt = best_text.chars().filter(|c| c.is_alphabetic()).count();
-                let needs_fallback = height <= 540
+                let needs_fallback = is_compact_strip
                     && (best_text.is_empty()
                         || primary_suspicious
                         || primary_starts_lower

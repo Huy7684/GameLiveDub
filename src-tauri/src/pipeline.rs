@@ -89,9 +89,16 @@ impl AutoSubtitleTracker {
     }
 
     fn should_probe_full_band(&self) -> bool {
-        let wait_ms = if self.locked_norm.is_some() { 5500 } else { 4500 };
+        let (wait_ms, gap_ms) = if self.locked_norm.is_some() {
+            (5500, 5000)
+        } else if self.last_seen_text.is_empty() {
+            // Fast 1.4s discovery for top/middle RPG dialogue boxes when no bottom sub exists yet
+            (1400, 2500)
+        } else {
+            (4500, 5000)
+        };
         self.last_sub_at.elapsed() >= Duration::from_millis(wait_ms)
-            && self.last_probe_at.elapsed() >= Duration::from_millis(5000)
+            && self.last_probe_at.elapsed() >= Duration::from_millis(gap_ms)
     }
 
     fn wants_full_band_while_unlocked(&self) -> bool {
@@ -500,13 +507,8 @@ impl PipelineManager {
                             };
                             (key, Some(region), Some(full_band), false, locked)
                         } else {
-                            (
-                                key,
-                                Some(crate::window_focus::default_dialogue_band(&win.rect)),
-                                Some(full_band),
-                                false,
-                                false,
-                            )
+                            // If auto-locking is disabled, scan the full game window so RPG/top dialogue works
+                            (key, Some(full_band.clone()), Some(full_band), false, false)
                         }
                     } else if cfg.ocr_region.is_valid() {
                         (0u64, Some(cfg.ocr_region.clone()), None, false, true)
@@ -524,8 +526,10 @@ impl PipelineManager {
 
                 if let Some(region) = active_region {
                     let is_paddle_mode = cfg.ocr_engine == "paddle_ocr";
+                    let is_strip_region = region.height <= 560
+                        || (region.width >= 1000 && region.height * 100 <= region.width * 46);
                     let full_scan_cooldown_ok = is_locked
-                        || region.height <= 480
+                        || is_strip_region
                         || last_full_ocr_at
                             .map_or(true, |t| t.elapsed() >= Duration::from_millis(180));
                     if full_scan_cooldown_ok {
