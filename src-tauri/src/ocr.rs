@@ -1185,12 +1185,13 @@ pub fn strip_has_bright_background(rgba: &[u8], width: u32, height: u32) -> bool
     if w < 32 || h < 16 || rgba.len() < w * h * 4 {
         return false;
     }
-    let x0 = (w * 18) / 100;
-    let x1 = ((w * 82) / 100).max(x0 + 1).min(w);
-    let y0 = (h * 45) / 100;
+    let x0 = (w * 22) / 100;
+    let x1 = ((w * 78) / 100).max(x0 + 1).min(w);
+    let y0 = (h * 68) / 100;
+    let y1 = ((h * 97) / 100).max(y0 + 1).min(h);
     let mut total = 0usize;
     let mut bright = 0usize;
-    for y in (y0..h).step_by(4) {
+    for y in (y0..y1).step_by(3) {
         let row = y * w;
         for x in (x0..x1).step_by(8) {
             let d = (row + x) * 4;
@@ -1201,7 +1202,7 @@ pub fn strip_has_bright_background(rgba: &[u8], width: u32, height: u32) -> bool
             }
         }
     }
-    total > 0 && bright * 100 >= total * 22
+    total > 0 && bright * 100 >= total * 24
 }
 
 /// Scores OCR output cleanliness: rewards multi-letter words & letters, penalizes noisy punctuation
@@ -1602,38 +1603,66 @@ async fn run_local_ocr_blocking(
                 // - When Pass 1 ran on background-removed `outlined`, fall back to raw `rgba` if empty
                 //   (e.g. dark-on-light boxes or shadowless subtitles) or if Pass 1 looks clipped/noisy.
                 // - When Pass 1 ran on raw `rgba`, fall back to lightweight Windows OCR + outline rescue if empty.
+                let alpha_cnt = best_text.chars().filter(|c| c.is_alphabetic()).count();
                 let needs_fallback = height <= 540
                     && (best_text.is_empty()
                         || primary_suspicious
                         || primary_starts_lower
-                        || best_score < 28);
+                        || (best_score < 12 && alpha_cnt >= 5));
 
                 if needs_fallback {
                     let fb_lang = if auto_ascii { "en" } else { lang.as_str() };
                     if used_outlined_first {
                         let mut allow_raw_paddle = !best_text.is_empty();
                         if best_text.is_empty() {
-                            if let Ok(raw_win_lines) =
-                                windows_ocr_lines(rgba.clone(), width, height, fb_lang.to_string())
-                            {
-                                let win_kept = select_subtitle_lines_multi(
-                                    &raw_win_lines,
-                                    &scan_region,
-                                    spatial,
-                                    &exclude_rects,
-                                );
-                                let wt = join_ocr_lines(win_kept.iter().copied());
-                                if !wt.trim().is_empty() {
-                                    let ws = ocr_readability_score(&wt);
-                                    if pick_better(&best_text, best_score, &wt, ws) {
-                                        best_text = wt;
-                                        best_score = ws;
-                                        best_y_range = kept_norm_y_range(&win_kept, height).or(best_y_range);
+                            if let Some(ref outlined) = outlined_buf {
+                                if let Ok(out_win_lines) = windows_ocr_lines(
+                                    outlined.clone(),
+                                    width,
+                                    height,
+                                    fb_lang.to_string(),
+                                ) {
+                                    let win_kept = select_subtitle_lines_multi(
+                                        &out_win_lines,
+                                        &scan_region,
+                                        spatial,
+                                        &exclude_rects,
+                                    );
+                                    let wt = join_ocr_lines(win_kept.iter().copied());
+                                    if !wt.trim().is_empty() {
+                                        let ws = ocr_readability_score(&wt);
+                                        if pick_better(&best_text, best_score, &wt, ws) {
+                                            best_text = wt;
+                                            best_score = ws;
+                                            best_y_range =
+                                                kept_norm_y_range(&win_kept, height).or(best_y_range);
+                                        }
                                     }
+                                }
+                            }
+                            if best_text.is_empty() {
+                                if let Ok(raw_win_lines) =
+                                    windows_ocr_lines(rgba.clone(), width, height, fb_lang.to_string())
+                                {
+                                    let win_kept = select_subtitle_lines_multi(
+                                        &raw_win_lines,
+                                        &scan_region,
+                                        spatial,
+                                        &exclude_rects,
+                                    );
+                                    let wt = join_ocr_lines(win_kept.iter().copied());
+                                    if !wt.trim().is_empty() {
+                                        let ws = ocr_readability_score(&wt);
+                                        if pick_better(&best_text, best_score, &wt, ws) {
+                                            best_text = wt;
+                                            best_score = ws;
+                                            best_y_range = kept_norm_y_range(&win_kept, height).or(best_y_range);
+                                        }
+                                        allow_raw_paddle = true;
+                                    }
+                                } else {
                                     allow_raw_paddle = true;
                                 }
-                            } else {
-                                allow_raw_paddle = true;
                             }
                         }
 

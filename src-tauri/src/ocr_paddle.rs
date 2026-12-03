@@ -65,15 +65,15 @@ mod imp {
             .rec_model_bytes(rec_bytes.to_vec())
             .rec_config_yaml(rec_yml)
             .det_postprocess_from_model_config(true)
-            .det_limit_side_len(768)
+            .det_limit_side_len(672)
             .det_threshold(0.16)
             .det_box_threshold(0.28)
             .det_unclip_ratio(1.85)
             .rec_crop_mode(RecCropMode::AxisAligned)
             .inference_threads(
                 std::thread::available_parallelism()
-                    .map(|n| ((n.get() + 1) / 3).clamp(2, 3))
-                    .unwrap_or(3),
+                    .map(|n| (n.get() / 2).clamp(3, 4))
+                    .unwrap_or(4),
             )
             .build()
             .map_err(|e| format!("PP-OCR init error: {e}"))?;

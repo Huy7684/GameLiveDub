@@ -355,7 +355,7 @@ impl TranslatorEngine {
     ) -> Result<String, String> {
         let resp = client
             .get("https://clients5.google.com/translate_a/t")
-            .timeout(std::time::Duration::from_millis(750))
+            .timeout(std::time::Duration::from_millis(1200))
             .query(&[
                 ("client", "dict-chrome-ex"),
                 ("sl", src),
@@ -389,7 +389,7 @@ impl TranslatorEngine {
     ) -> Result<String, String> {
         let resp = client
             .get("https://translate.googleapis.com/translate_a/single")
-            .timeout(std::time::Duration::from_millis(750))
+            .timeout(std::time::Duration::from_millis(1200))
             .query(&[
                 ("client", "gtx"),
                 ("sl", src),

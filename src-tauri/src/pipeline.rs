@@ -552,14 +552,14 @@ impl PipelineManager {
                                 let recheck_due = empty_recheck_at.is_some_and(|at| Instant::now() >= at);
                                 let paddle_gap_ok = !is_paddle_mode
                                     || recheck_due
-                                    || row_diff >= 6.5
+                                    || row_diff >= 4.5
                                     || last_paddle_done_at
-                                        .map_or(true, |t| t.elapsed() >= Duration::from_millis(100));
+                                        .map_or(true, |t| t.elapsed() >= Duration::from_millis(60));
                                 let changed = paddle_gap_ok
                                     && if is_probe {
                                         diff >= cfg.ocr_diff_threshold.max(4.5) || row_diff >= 8.5
                                     } else {
-                                        recheck_due || diff >= cfg.ocr_diff_threshold || row_diff >= 4.5
+                                        recheck_due || diff >= cfg.ocr_diff_threshold || row_diff >= 3.8
                                     };
 
                                 if changed {
@@ -649,14 +649,14 @@ impl PipelineManager {
                                         Ok(_) => {
                                             dedup.lock().note_empty_frame();
                                             // If a subtitle just began fading in or glared on frame 1 and OCR returned empty,
-                                            // run up to 2 follow-up confirmation checks (+110ms, +240ms) before settling.
+                                            // run up to 2 follow-up confirmation checks (+90ms, +200ms) before settling.
                                             if !is_probe {
-                                                if !recheck_due && (diff >= 1.8 || row_diff >= 3.5) {
+                                                if !recheck_due && (diff >= 1.8 || row_diff >= 3.2) {
                                                     empty_retry_left = 2;
-                                                    empty_recheck_at = Some(Instant::now() + Duration::from_millis(110));
+                                                    empty_recheck_at = Some(Instant::now() + Duration::from_millis(90));
                                                 } else if recheck_due && empty_retry_left > 0 {
                                                     empty_retry_left -= 1;
-                                                    empty_recheck_at = Some(Instant::now() + Duration::from_millis(240));
+                                                    empty_recheck_at = Some(Instant::now() + Duration::from_millis(200));
                                                 }
                                             }
                                         }
