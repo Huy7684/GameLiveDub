@@ -93,12 +93,110 @@ pub fn fix_ocr_english_glitches(text: &str) -> String {
     words.join(" ")
 }
 
+/// Detects non-dialogue license plates, vehicle badges, and random alphanumeric prop codes
+/// read while driving (e.g. "46EEK572", "SA 29BKP", "LSPD", "SAN ANDREAS", "VAPID").
+pub fn is_non_dialogue_plate_or_prop(trimmed: &str) -> bool {
+    let alpha_cnt = trimmed.chars().filter(|c| c.is_alphabetic()).count();
+    if alpha_cnt == 0 {
+        return true;
+    }
+    if !trimmed.is_ascii() {
+        return false;
+    }
+    let digit_cnt = trimmed.chars().filter(|c| c.is_ascii_digit()).count();
+    let lower_cnt = trimmed.chars().filter(|c| c.is_ascii_lowercase()).count();
+    let char_cnt = trimmed.chars().count();
+    let has_sentence_punct = trimmed.chars().any(|c| matches!(c, '.' | ',' | '!' | '?' | ';'));
+
+    if digit_cnt > 0 && alpha_cnt <= 5 && char_cnt <= 10 {
+        return true;
+    }
+
+    // All-caps alphanumeric plate / unit code ("SA 46EEK572", "84TNR219", "LSPD 402", "67K-902B")
+    let words: Vec<&str> = trimmed.split_whitespace().collect();
+    if digit_cnt > 0 && lower_cnt == 0 && words.len() <= 4 && char_cnt <= 24 {
+        let has_mixed_token = words.iter().any(|w| {
+            let has_d = w.chars().any(|c| c.is_ascii_digit());
+            let has_a = w.chars().any(|c| c.is_ascii_alphabetic());
+            has_d && has_a
+        });
+        if has_mixed_token || (digit_cnt >= 2 && !has_sentence_punct) {
+            return true;
+        }
+    }
+
+    // Vowel-less ALL-CAPS code ("LSPD", "KGB", "BCTR", "XRT") — preserve common interjections
+    if lower_cnt == 0 && !has_sentence_punct && alpha_cnt <= 10 {
+        let upper = trimmed.to_ascii_uppercase();
+        let has_vowel = upper
+            .chars()
+            .any(|c| matches!(c, 'A' | 'E' | 'I' | 'O' | 'U' | 'Y'));
+        if !has_vowel
+            && !matches!(
+                upper.trim_matches(|c: char| !c.is_ascii_alphabetic()),
+                "HMM" | "SHH" | "PSST" | "MHM" | "BRR" | "ZZZ"
+            )
+        {
+            return true;
+        }
+
+        // Common standalone GTA/in-world plate headers, vehicle makes, and street brands (no lowercase/punct)
+        if matches!(
+            upper.trim(),
+            "SAN ANDREAS"
+                | "LOS SANTOS"
+                | "BLAINE COUNTY"
+                | "PALETO BAY"
+                | "AMMU-NATION"
+                | "AMMU NATION"
+                | "VAPID"
+                | "BRAVADO"
+                | "DECLASSE"
+                | "KARIN"
+                | "MAIBATSU"
+                | "PFISTER"
+                | "PEGASSI"
+                | "ALBANY"
+                | "EMPEROR"
+                | "ANNIS"
+                | "BENEFACTOR"
+                | "GROTTI"
+                | "PROGEN"
+                | "DEWBAUCHEE"
+                | "TRUFFADE"
+                | "DINKA"
+                | "SHITZU"
+                | "NAGASAKI"
+                | "OVERFLOD"
+                | "CANIS"
+                | "WILLARD"
+                | "VULCAR"
+                | "LAMPADATI"
+                | "WEENY"
+                | "POLICE"
+                | "SHERIFF"
+                | "EMERGENCY"
+                | "TAXI"
+                | "SPRUNK"
+                | "ECOLA"
+                | "ONE WAY"
+        ) {
+            return true;
+        }
+    }
+
+    false
+}
+
 pub fn is_meaningful_text(text: &str, min_chars: usize) -> bool {
     let cleaned = normalize_text(text);
     if cleaned.chars().count() < min_chars {
         return false;
     }
     if cleaned.chars().all(|c| !c.is_alphanumeric()) {
+        return false;
+    }
+    if is_non_dialogue_plate_or_prop(&cleaned) {
         return false;
     }
     if HALLUCINATIONS.contains(&cleaned.to_lowercase().as_str()) {
@@ -468,5 +566,19 @@ mod tests {
         assert!(d
             .accept_or_extract_delta_with_quality("Yeah, yeah, yeah, more or less...", 62)
             .is_none());
+    }
+
+    #[test]
+    fn meaningful_text_blocks_gta_plates_and_prop_codes_but_keeps_dialogue() {
+        assert!(!is_meaningful_text("46EEK572", 2));
+        assert!(!is_meaningful_text("SA 46EEK572", 2));
+        assert!(!is_meaningful_text("SAN ANDREAS", 2));
+        assert!(!is_meaningful_text("VAPID", 2));
+        assert!(!is_meaningful_text("LSPD 402", 2));
+        // Real dialogue mentioning places or numbers still passes
+        assert!(is_meaningful_text("Welcome back to Los Santos.", 2));
+        assert!(is_meaningful_text("Meet me at Route 68.", 2));
+        assert!(is_meaningful_text("Watch out!", 2));
+        assert!(is_meaningful_text("Hmm...", 2));
     }
 }

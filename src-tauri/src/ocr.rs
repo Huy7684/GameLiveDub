@@ -216,15 +216,7 @@ pub struct OcrLineBox {
 }
 
 fn is_hud_noise_line(trimmed: &str) -> bool {
-    let alpha_cnt = trimmed.chars().filter(|c| c.is_alphabetic()).count();
-    if alpha_cnt == 0 {
-        return true;
-    }
-    let digit_cnt = trimmed.chars().filter(|c| c.is_ascii_digit()).count();
-    if digit_cnt > 0 && alpha_cnt <= 5 && trimmed.chars().count() <= 10 {
-        return true;
-    }
-    false
+    crate::text_filter::is_non_dialogue_plate_or_prop(trimmed)
 }
 
 /// Masks out any UI/overlay rectangles inside `rgba` before luma diffing and OCR so
@@ -395,6 +387,30 @@ pub fn select_subtitle_lines_multi<'a>(
             }
         }
         clusters.push(vec![line]);
+    }
+
+    // Strip narrow isolated ALL-CAPS vehicle badges / store signs / street plates even on locked bottom bands,
+    // while keeping mixed-case lines, wide subtitles, and shouted ALL-CAPS lines with punctuation ("WATCH OUT!").
+    if img_w >= 720.0 {
+        clusters.retain(|cluster| {
+            if cluster.len() > 1 {
+                return true;
+            }
+            let line = cluster[0];
+            if !line.text.is_ascii() {
+                return true;
+            }
+            let alpha = line.text.chars().filter(|c| c.is_ascii_alphabetic()).count();
+            let has_lower = line.text.chars().any(|c| c.is_ascii_lowercase());
+            let has_punct = line
+                .text
+                .chars()
+                .any(|c| matches!(c, '.' | ',' | '!' | '?' | ';' | ':'));
+            if !has_lower && !has_punct && alpha <= 18 && line.width < img_w * 0.24 {
+                return false;
+            }
+            true
+        });
     }
 
     // On full-window scans, reject isolated mid/upper-screen 3D props, license plates, and signs
@@ -2480,5 +2496,43 @@ mod tests {
             }
         }
         assert!(strip_has_bright_background(&rgba, w, h));
+    }
+
+    #[test]
+    fn locked_bottom_band_drops_car_plates_and_badges_but_keeps_short_dialogue() {
+        let locked_band = OcrRegion {
+            left: 154,
+            top: 712,
+            width: 1612,
+            height: 356,
+        };
+        let props = vec![
+            OcrLineBox {
+                text: "SA 46EEK572".into(),
+                x: 720.0,
+                y: 160.0,
+                width: 140.0,
+                height: 24.0,
+            },
+            OcrLineBox {
+                text: "SAN ANDREAS".into(),
+                x: 690.0,
+                y: 220.0,
+                width: 190.0,
+                height: 24.0,
+            },
+        ];
+        assert!(select_subtitle_lines(&props, &locked_band, true, None).is_empty());
+
+        let dialogue = vec![OcrLineBox {
+            text: "Watch out!".into(),
+            x: 740.0,
+            y: 280.0,
+            width: 160.0,
+            height: 26.0,
+        }];
+        let kept = select_subtitle_lines(&dialogue, &locked_band, true, None);
+        assert_eq!(kept.len(), 1);
+        assert_eq!(kept[0].text, "Watch out!");
     }
 }
