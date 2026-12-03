@@ -185,6 +185,79 @@ pub fn is_non_dialogue_plate_or_prop(trimmed: &str) -> bool {
         }
     }
 
+    // Catch random mixed-digit/letter OCR hallucinations regardless of case (e.g. "0iishf9ds", "a8fkl2", "h4g2k1m")
+    // when they appear standalone or without a surrounding normal multi-word sentence.
+    let clean_alpha_words = words
+        .iter()
+        .filter(|raw| {
+            let t = raw.trim_matches(|c: char| !c.is_alphanumeric());
+            t.chars().count() >= 2 && t.chars().all(|c| c.is_ascii_alphabetic())
+        })
+        .count();
+    let has_garbled_mixed_token = words.iter().any(|raw| {
+        let t = raw.trim_matches(|c: char| !c.is_alphanumeric());
+        let d_cnt = t.chars().filter(|c| c.is_ascii_digit()).count();
+        let a_cnt = t.chars().filter(|c| c.is_ascii_alphabetic()).count();
+        if d_cnt == 0 || a_cnt == 0 {
+            return false;
+        }
+        let low = t.to_ascii_lowercase();
+        let is_ordinal = low.ends_with("st")
+            || low.ends_with("nd")
+            || low.ends_with("rd")
+            || low.ends_with("th");
+        if is_ordinal && t.chars().take(t.len().saturating_sub(2)).all(|c| c.is_ascii_digit()) {
+            return false;
+        }
+        let mut transitions = 0usize;
+        let mut prev_is_digit: Option<bool> = None;
+        for ch in t.chars().filter(|c| c.is_ascii_alphanumeric()) {
+            let is_d = ch.is_ascii_digit();
+            if let Some(p) = prev_is_digit {
+                if p != is_d {
+                    transitions += 1;
+                }
+            }
+            prev_is_digit = Some(is_d);
+        }
+        // e.g. "0iishf9ds" (transitions=3, d_cnt=2, a_cnt=8) or any long non-word >=6 mixing >=2 digits + letters
+        transitions >= 2 || (d_cnt >= 2 && a_cnt >= 2) || (t.chars().count() >= 6 && clean_alpha_words < 2)
+    });
+    if has_garbled_mixed_token && clean_alpha_words < 2 {
+        return true;
+    }
+
+    // Catch standalone blurry-texture gibberish without digits ("bcdfghj", "sssss", "llili")
+    if words.len() <= 2 && !has_sentence_punct {
+        for raw in &words {
+            let t = raw.trim_matches(|c: char| !c.is_ascii_alphabetic());
+            let mut max_consec_cons = 0usize;
+            let mut cur_cons = 0usize;
+            let mut max_repeat = 0usize;
+            let mut cur_repeat = 0usize;
+            let mut prev_ch: Option<char> = None;
+            for ch in t.to_ascii_lowercase().chars() {
+                if prev_ch == Some(ch) {
+                    cur_repeat += 1;
+                } else {
+                    cur_repeat = 1;
+                    prev_ch = Some(ch);
+                }
+                max_repeat = max_repeat.max(cur_repeat);
+
+                if matches!(ch, 'a' | 'e' | 'i' | 'o' | 'u' | 'y') {
+                    cur_cons = 0;
+                } else {
+                    cur_cons += 1;
+                    max_consec_cons = max_consec_cons.max(cur_cons);
+                }
+            }
+            if max_consec_cons >= 6 || max_repeat >= 5 {
+                return true;
+            }
+        }
+    }
+
     false
 }
 
@@ -575,9 +648,14 @@ mod tests {
         assert!(!is_meaningful_text("SAN ANDREAS", 2));
         assert!(!is_meaningful_text("VAPID", 2));
         assert!(!is_meaningful_text("LSPD 402", 2));
-        // Real dialogue mentioning places or numbers still passes
+        assert!(!is_meaningful_text("0iishf9ds", 2));
+        assert!(!is_meaningful_text("a8fkl2x", 2));
+        assert!(!is_meaningful_text("bcdfghj", 2));
+        assert!(!is_meaningful_text("sssss", 2));
+        // Real dialogue mentioning places, ordinals, or numbers still passes
         assert!(is_meaningful_text("Welcome back to Los Santos.", 2));
         assert!(is_meaningful_text("Meet me at Route 68.", 2));
+        assert!(is_meaningful_text("On the 1st and 2nd floor.", 2));
         assert!(is_meaningful_text("Watch out!", 2));
         assert!(is_meaningful_text("Hmm...", 2));
     }
