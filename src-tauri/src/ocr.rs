@@ -1114,11 +1114,12 @@ pub fn extract_outlined_subtitle_rgba(rgba: &[u8], width: u32, height: u32) -> V
             let g = rgba[d + 1];
             let b = rgba[d + 2];
             let sat = r.max(g).max(b).saturating_sub(r.min(g).min(b));
-            // Keep smooth anti-aliased thin strokes (>=136) as well as bright cores so thin glyphs
-            // like i/l/t/apostrophe don't break into jagged fragments.
-            let is_white_sub = l >= 136 && sat <= 85;
+            // Keep smooth anti-aliased thin strokes (>=136) for white, yellow, or cyan/light-blue
+            // subtitles so thin glyphs like i/l/t/apostrophe don't break into jagged fragments.
+            let is_white_sub = l >= 136 && sat <= 88;
             let is_yellow_sub = r >= 165 && g >= 135 && b <= 135 && l >= 130;
-            if !is_white_sub && !is_yellow_sub {
+            let is_cyan_sub = g >= 165 && b >= 165 && l >= 145;
+            if !is_white_sub && !is_yellow_sub && !is_cyan_sub {
                 continue;
             }
             let mut local_min = 255u8;
@@ -1134,7 +1135,11 @@ pub fn extract_outlined_subtitle_rgba(rgba: &[u8], width: u32, height: u32) -> V
             let outlined_hit = (local_min <= 138 && contrast >= 64)
                 || (l >= 210 && local_min <= 154 && contrast >= 52);
             if outlined_hit {
-                let base_l = if is_yellow_sub { 126.0 } else { 130.0 };
+                let base_l = if is_yellow_sub || is_cyan_sub {
+                    126.0
+                } else {
+                    130.0
+                };
                 let t = ((l as f32 - base_l) / (234.0 - base_l).max(1.0)).clamp(0.0, 1.0);
                 let ink = ((1.0 - t) * 215.0).round() as u8;
                 out[d] = ink;
@@ -1177,32 +1182,34 @@ pub fn has_subtitle_ink_band(outlined_rgba: &[u8], width: u32, height: u32) -> b
     total_ink >= 90 && active_rows >= 6
 }
 
-/// Samples the center subtitle zone in <0.1ms to check if bright scenery (concrete, sky,
-/// sunlit floor) is present behind the subtitles.
+/// Samples 4 horizontal quarters of the bottom subtitle zone in <0.1ms to check if bright scenery
+/// or a partial sunbeam crosses any part of the line (mixed dark + bright backgrounds).
 pub fn strip_has_bright_background(rgba: &[u8], width: u32, height: u32) -> bool {
     let w = width as usize;
     let h = height as usize;
     if w < 32 || h < 16 || rgba.len() < w * h * 4 {
         return false;
     }
-    let x0 = (w * 22) / 100;
-    let x1 = ((w * 78) / 100).max(x0 + 1).min(w);
+    let x0 = (w * 18) / 100;
+    let x1 = ((w * 82) / 100).max(x0 + 4).min(w);
+    let span = x1 - x0;
     let y0 = (h * 68) / 100;
     let y1 = ((h * 97) / 100).max(y0 + 1).min(h);
-    let mut total = 0usize;
-    let mut bright = 0usize;
+    let mut total = [0usize; 4];
+    let mut bright = [0usize; 4];
     for y in (y0..y1).step_by(3) {
         let row = y * w;
-        for x in (x0..x1).step_by(8) {
+        for x in (x0..x1).step_by(6) {
+            let q = (((x - x0) * 4) / span).min(3);
             let d = (row + x) * 4;
             let l = (rgba[d] as u32 * 77 + rgba[d + 1] as u32 * 150 + rgba[d + 2] as u32 * 29) >> 8;
-            total += 1;
+            total[q] += 1;
             if l >= 140 {
-                bright += 1;
+                bright[q] += 1;
             }
         }
     }
-    total > 0 && bright * 100 >= total * 24
+    (0..4).any(|q| total[q] > 0 && bright[q] * 100 >= total[q] * 28)
 }
 
 /// Scores OCR output cleanliness: rewards multi-letter words & letters, penalizes noisy punctuation
@@ -2442,5 +2449,36 @@ mod tests {
         let kept = select_subtitle_lines(&split_row, &scan, true, None);
         let joined = join_ocr_lines(kept);
         assert_eq!(joined, "To consume medicinal plants.");
+    }
+
+    #[test]
+    fn bright_bg_detector_catches_mixed_half_bright_patch_and_ignores_upper_glare() {
+        let w = 200u32;
+        let h = 100u32;
+        let mut rgba = vec![18u8; (w * h * 4) as usize];
+        for px in rgba.chunks_exact_mut(4) {
+            px[3] = 255;
+        }
+        // Bright white shirt above bottom zone (y=0..60) must NOT trigger bright-subtitle mode
+        for y in 0..60 {
+            for x in 40..160 {
+                let d = ((y * w + x) * 4) as usize;
+                rgba[d] = 220;
+                rgba[d + 1] = 220;
+                rgba[d + 2] = 220;
+            }
+        }
+        assert!(!strip_has_bright_background(&rgba, w, h));
+
+        // Sunbeam crossing just the rightmost quarter of the bottom subtitle zone must trigger it
+        for y in 70..96 {
+            for x in 135..164 {
+                let d = ((y * w + x) * 4) as usize;
+                rgba[d] = 200;
+                rgba[d + 1] = 200;
+                rgba[d + 2] = 200;
+            }
+        }
+        assert!(strip_has_bright_background(&rgba, w, h));
     }
 }
